@@ -433,14 +433,81 @@
  def _validar_integridad_articulo(art):
 --- a/oracle/do_edge_archive.py
 +++ b/oracle/do_edge_archive.py
-@@ -1,41 +1,74 @@
+@@ -1,41 +1,78 @@
 -"""Verified offload of complete edge folders; never overwrites physical working editions."""
 -import hashlib,json,shutil,subprocess,tarfile,tempfile
 +"""Bounded verified offload. A failed or uncertain transfer always retains the source."""
-+import hashlib,json,shutil,subprocess,tarfile,tempfile,time
++import fcntl,hashlib,json,shutil,subprocess,tarfile,tempfile,time
  from pathlib import Path
--
--def offload(base,keep=3):
++from do_publication_calendar import atomic_json,publication_evidence,edition_coverage
++def sha(path):
++ h=hashlib.sha256()
++ with open(path,'rb') as f:
++  for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
++ return h.hexdigest()
++def _offload_locked(base,keep=3):
++ directory=Path(base)/'data/do_ediciones';results=[];attempted=0
++ folders=sorted(p for p in directory.glob('????-??-??') if p.is_dir())
++ for folder in folders[:-keep]:
++  with open(directory/('.download-'+folder.name+'.lock'),'a') as download_lock:
++   try:fcntl.flock(download_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
++   except BlockingIOError:
++    results.append({'date':folder.name,'status':'retained_download_running'});continue
++   index=folder/'articulos.json'
++   try:payload=json.loads(index.read_text())
++   except (OSError,ValueError):results.append({'date':folder.name,'status':'retained_no_valid_index'});continue
++   if not payload.get('coverage_complete'):
++    results.append({'date':folder.name,'status':'retained_incomplete'});continue
++   evidence=publication_evidence(folder.name,base)
++   if evidence['status']!='published' or set(evidence['editions'])-edition_coverage(payload):
++    results.append({'date':folder.name,'status':'retained_catalog_unverified'});continue
++   if attempted>=1:results.append({'date':folder.name,'status':'pending_next_cycle'});continue
++   attempted+=1
++   try:
++    with tempfile.TemporaryDirectory(prefix='do-offload-') as tmp:
++     archive=Path(tmp)/(folder.name+'.tar.gz')
++     with tarfile.open(archive,'w:gz',compresslevel=1) as tar:
++      tar.add(index,arcname=folder.name+'/articulos.json')
++      for child in folder.iterdir():
++       if child!=index:tar.add(child,arcname=folder.name+'/'+child.name)
++     digest=sha(archive);identity=sha(index)
++     remote='/opt/quantus/backups/cloud_offload/diario-oficial/'+folder.name+'-'+identity+'.tar.gz'
++     opts=['-o','BatchMode=yes','-o','ConnectTimeout=8']
++     subprocess.run(['ssh',*opts,'root@100.117.44.3','mkdir -p /opt/quantus/backups/cloud_offload/diario-oficial'],check=True,capture_output=True,timeout=15)
++     subprocess.run(['scp','-q',*opts,str(archive),'root@100.117.44.3:'+remote+'.part'],check=True,capture_output=True,timeout=300)
++     code="""import hashlib,json,os,sys,tarfile,sqlite3
++ sys.path.insert(0,'/opt/quantus/portal')
++ import do_historico
++ path,expected,member=sys.argv[1:]
++ h=hashlib.sha256()
++ with open(path+'.part','rb') as f:
++  for block in iter(lambda:f.read(1048576),b''):h.update(block)
++ if h.hexdigest()!=expected:raise ValueError('transfer_hash_mismatch')
++ os.replace(path+'.part',path)
++ with tarfile.open(path,mode='r|gz') as archive:
++  first=next(iter(archive))
++  if first.name!=member:raise ValueError('index_not_first')
++  data=json.load(archive.extractfile(first))
++ do_historico.guardar_publicaciones(data['articulos'])
++ conn=sqlite3.connect('file:/opt/quantus/portal/data/do_historico.db?mode=ro',uri=True,timeout=15)
++ for article in data['articulos']:
++  row=conn.execute('SELECT cve,fecha FROM publicaciones WHERE url=?',(article['url'],)).fetchone()
++  if not row or str(row[0])!=str(article['cve']) or row[1]!=article['fecha']:raise ValueError('archive_ingestion_unverified')
++ print(json.dumps({'verified':True,'sha256':expected,'articles':len(data['articulos'])}))
++ """
++     outcome=subprocess.run(['ssh',*opts,'root@100.117.44.3','python3 - '+remote+' '+digest+' '+folder.name+'/articulos.json'],input=code,text=True,capture_output=True,check=True,timeout=300)
++     receipt=json.loads(outcome.stdout.strip().splitlines()[-1])
++     if receipt.get('verified') is not True or receipt.get('sha256')!=digest or receipt.get('articles')!=len(payload['articulos']):raise ValueError('receipt_invalid')
++     if sha(index)!=identity:raise ValueError('source_changed_during_archive')
++     # Source removal only after hash, ingestion and receipt all match.
++     shutil.rmtree(folder)
++     results.append({'date':folder.name,'status':'archived_verified','sha256':digest})
++   except (OSError,subprocess.SubprocessError,ValueError,IndexError) as exc:
++    results.append({'date':folder.name,'status':'retained_offload_failed','error_type':type(exc).__name__,'returncode':getattr(exc,'returncode',None)})
++ atomic_json(Path(base)/'data/do_resilience/archive.json',{'at':time.time(),'results':results})
++ return results
+ 
+ def offload(base,keep=3):
 -    directory=Path(base)/'data/do_ediciones'
 -    folders=sorted(p for p in directory.glob('????-??-??') if p.is_dir())
 -    results=[]
@@ -459,62 +526,15 @@
 -                subprocess.run(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=8','root@100.117.44.3','mkdir -p /opt/quantus/backups/cloud_offload/diario-oficial'],check=True,capture_output=True,timeout=15)
 -                subprocess.run(['scp','-q','-o','BatchMode=yes','-o','ConnectTimeout=8',str(archive),'root@100.117.44.3:'+remote],check=True,capture_output=True,timeout=120)
 -                code="""import hashlib,json,sys,tarfile
-+from do_publication_calendar import atomic_json,publication_evidence,edition_coverage
-+def sha(path):
-+ h=hashlib.sha256()
-+ with open(path,'rb') as f:
-+  for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
-+ return h.hexdigest()
-+def _offload_locked(base,keep=3):
-+ directory=Path(base)/'data/do_ediciones';results=[];attempted=0
-+ folders=sorted(p for p in directory.glob('????-??-??') if p.is_dir())
-+ for folder in folders[:-keep]:
-+  index=folder/'articulos.json'
-+  try:payload=json.loads(index.read_text())
-+  except (OSError,ValueError):results.append({'date':folder.name,'status':'retained_no_valid_index'});continue
-+  if not payload.get('coverage_complete'):
-+   results.append({'date':folder.name,'status':'retained_incomplete'});continue
-+  evidence=publication_evidence(folder.name,base)
-+  if evidence['status']!='published' or set(evidence['editions'])-edition_coverage(payload):
-+   results.append({'date':folder.name,'status':'retained_catalog_unverified'});continue
-+  if attempted>=1:results.append({'date':folder.name,'status':'pending_next_cycle'});continue
-+  attempted+=1
-+  try:
-+   with tempfile.TemporaryDirectory(prefix='do-offload-') as tmp:
-+    archive=Path(tmp)/(folder.name+'.tar.gz')
-+    with tarfile.open(archive,'w:gz',compresslevel=1) as tar:
-+     tar.add(index,arcname=folder.name+'/articulos.json')
-+     for child in folder.iterdir():
-+      if child!=index:tar.add(child,arcname=folder.name+'/'+child.name)
-+    digest=sha(archive);identity=sha(index)
-+    remote='/opt/quantus/backups/cloud_offload/diario-oficial/'+folder.name+'-'+identity+'.tar.gz'
-+    opts=['-o','BatchMode=yes','-o','ConnectTimeout=8']
-+    subprocess.run(['ssh',*opts,'root@100.117.44.3','mkdir -p /opt/quantus/backups/cloud_offload/diario-oficial'],check=True,capture_output=True,timeout=15)
-+    subprocess.run(['scp','-q',*opts,str(archive),'root@100.117.44.3:'+remote+'.part'],check=True,capture_output=True,timeout=300)
-+    code="""import hashlib,json,os,sys,tarfile,sqlite3
- sys.path.insert(0,'/opt/quantus/portal')
- import do_historico
- path,expected,member=sys.argv[1:]
+-sys.path.insert(0,'/opt/quantus/portal')
+-import do_historico
+-path,expected,member=sys.argv[1:]
 -assert hashlib.sha256(open(path,'rb').read()).hexdigest()==expected
 -with tarfile.open(path) as archive:
 - data=json.load(archive.extractfile(member))
-+h=hashlib.sha256()
-+with open(path+'.part','rb') as f:
-+ for block in iter(lambda:f.read(1048576),b''):h.update(block)
-+if h.hexdigest()!=expected:raise ValueError('transfer_hash_mismatch')
-+os.replace(path+'.part',path)
-+with tarfile.open(path,mode='r|gz') as archive:
-+ first=next(iter(archive))
-+ if first.name!=member:raise ValueError('index_not_first')
-+ data=json.load(archive.extractfile(first))
- do_historico.guardar_publicaciones(data['articulos'])
+-do_historico.guardar_publicaciones(data['articulos'])
 -print('VERIFIED')
-+conn=sqlite3.connect('file:/opt/quantus/portal/data/do_historico.db?mode=ro',uri=True,timeout=15)
-+for article in data['articulos']:
-+ row=conn.execute('SELECT cve,fecha FROM publicaciones WHERE url=?',(article['url'],)).fetchone()
-+ if not row or str(row[0])!=str(article['cve']) or row[1]!=article['fecha']:raise ValueError('archive_ingestion_unverified')
-+print(json.dumps({'verified':True,'sha256':expected,'articles':len(data['articulos'])}))
- """
+-"""
 -                command='python3 - '+remote+' '+digest+' '+folder.name+'/articulos.json'
 -                outcome=subprocess.run(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=8','root@100.117.44.3',command],input=code,text=True,capture_output=True,check=True,timeout=90)
 -                if outcome.stdout.strip()!='VERIFIED':raise ValueError('offload_not_verified')
@@ -524,19 +544,6 @@
 -        except (OSError,subprocess.SubprocessError,ValueError):
 -            results.append({'date':folder.name,'status':'retained_offload_failed'})
 -    return results
-+    outcome=subprocess.run(['ssh',*opts,'root@100.117.44.3','python3 - '+remote+' '+digest+' '+folder.name+'/articulos.json'],input=code,text=True,capture_output=True,check=True,timeout=300)
-+    receipt=json.loads(outcome.stdout.strip().splitlines()[-1])
-+    if receipt.get('verified') is not True or receipt.get('sha256')!=digest or receipt.get('articles')!=len(payload['articulos']):raise ValueError('receipt_invalid')
-+    if sha(index)!=identity:raise ValueError('source_changed_during_archive')
-+    # Source removal only after hash, ingestion and receipt all match.
-+    shutil.rmtree(folder)
-+    results.append({'date':folder.name,'status':'archived_verified','sha256':digest})
-+  except (OSError,subprocess.SubprocessError,ValueError,IndexError) as exc:
-+   results.append({'date':folder.name,'status':'retained_offload_failed','error_type':type(exc).__name__,'returncode':getattr(exc,'returncode',None)})
-+ atomic_json(Path(base)/'data/do_resilience/archive.json',{'at':time.time(),'results':results})
-+ return results
-+
-+def offload(base,keep=3):
 + import fcntl
 + folder=Path(base)/'data/do_resilience';folder.mkdir(parents=True,exist_ok=True)
 + with open(folder/'archive.lock','a') as lock:

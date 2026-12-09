@@ -14,6 +14,15 @@ class FollowupTests(unittest.TestCase):
    cal.atomic_json(path,{'started_at':now-7*86400,'history':[{'at':now-i*300,'ok':True} for i in reversed(range(2017))]})
    cal.record_observation(d,'oracle',{'ok':True})
    self.assertEqual(len(json.loads(path.read_text())['history']),2018)
+ def test_offload_respects_download_lock(self):
+  import do_edge_archive as archive,fcntl
+  with tempfile.TemporaryDirectory() as d:
+   root=pathlib.Path(d);folder=root/'data/do_ediciones/2026-12-01';folder.mkdir(parents=True)
+   (root/'data/do_ediciones/2026-12-02').mkdir()
+   with open(folder.parent/'.download-2026-12-01.lock','a') as lock:
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    result=archive.offload(root,keep=1)
+   self.assertTrue(folder.exists());self.assertEqual(result[0]['status'],'retained_download_running')
  def test_offload_bad_receipt_retains_source(self):
   import do_edge_archive as archive
   from types import SimpleNamespace
