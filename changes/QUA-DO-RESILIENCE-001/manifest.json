@@ -1,0 +1,94 @@
+{
+  "oracle/do_publication_calendar.py": {
+    "before": null,
+    "after": "06375b010e4138eff1823fa034448ab9005c1b1d043b9c5e600899600b8a4a80"
+  },
+  "oracle/do_resilience_health.py": {
+    "before": null,
+    "after": "753ecc265b50ca0c83c1dc01f900610ff9d505e69d581e7781ce3f0ff8b233ed"
+  },
+  "oracle/do_standby_snapshot.py": {
+    "before": null,
+    "after": "87808ba782ac10b2c28d27c7cad21404e7578685a60e1bb997d6aa86c470bece"
+  },
+  "oracle/do_ediciones.py": {
+    "before": "0495a32e62387b71114a46884f4eee755982e68be8769b2da9acbfb61603bbf3",
+    "after": "d9edb855aeca6582e206a3903e3d8ddc68221e71f2133e554ded7eee901276a9"
+  },
+  "oracle/do_edge_archive.py": {
+    "before": "2ffbea8af630a25533f72c27451ac959b06746863d40c3a94670b4ba244179ee",
+    "after": "ef84fc20d87c70138e103721e7502468657e91b8022b4668d48e3e45b3dbf5bc"
+  },
+  "oracle/do_personas_monitor.py": {
+    "before": "ec75e1f23fe61aedc2850ee79a006b4f4762d276cbf3eb3d8b9f693c61fe1b2f",
+    "after": "2c4b8fdb2eb2ce99eff5e84f3fb26b8c091b54bf71f70ec7217a2134a1f6994d"
+  },
+  "oracle/do_billing/web.py": {
+    "before": "038a9a1d575c50aac694ee9e1e7b586389493e742e634453ae62588b75eaeb25",
+    "after": "c2dae4c3d70e3ebf7735e92a4c9f3c050be4b3023b550342ca390fc52ac7d3c7"
+  },
+  "oracle/scripts/do_health_watchdog.py": {
+    "before": "8dbbd20268140b1ae8d0703b9d12919e0bf83d099b52656884665e589e3615f2",
+    "after": "c274ab0a521c2b89b11abd06b6e2a88d776b818cb80454feea0328ed9978bf8e"
+  },
+  "oracle/scripts/do_oracle_rolling_scanner.py": {
+    "before": "7f5de810ca13ecc532139b26af9e6d5cc86f7d94c92baf8999589be85fe393c1",
+    "after": "72099ef4a3f48d87ec23269bd32ca98c73ab0135d50197081c300162d801be1a"
+  },
+  "oracle/scripts/do_recovery.py": {
+    "before": null,
+    "after": "f41890f9bd60c8aa023bbb3ccbf80c62fc7440dfa60189b243f9168d7568ddd6"
+  },
+  "oracle/templates/maestro_servidores.html": {
+    "before": "858b67cf2a37a223f23d3a405bcc22d705e33dd10be9593b20a3530bbb8cd8e4",
+    "after": "7ce78596fed421d6f20c66019c3131c15a459061b54393a38cd8eb096bcbf407"
+  },
+  "oracle/app.py": {
+    "before": "bf4625123d0ef41e05e7316797aa2931b1815451ec2331ab40d4c40a09d48d7a",
+    "after": "65c0a9fa7cd09ad05327b94bf8ce8f9f2f5e0c12e46a060669326a25ebd52331"
+  },
+  "physical/do_publication_calendar.py": {
+    "before": null,
+    "after": "06375b010e4138eff1823fa034448ab9005c1b1d043b9c5e600899600b8a4a80"
+  },
+  "physical/do_resilience_health.py": {
+    "before": null,
+    "after": "753ecc265b50ca0c83c1dc01f900610ff9d505e69d581e7781ce3f0ff8b233ed"
+  },
+  "physical/do_ediciones.py": {
+    "before": "0495a32e62387b71114a46884f4eee755982e68be8769b2da9acbfb61603bbf3",
+    "after": "d9edb855aeca6582e206a3903e3d8ddc68221e71f2133e554ded7eee901276a9"
+  },
+  "physical/scripts/do_tier3_cross_watchdog.py": {
+    "before": "e5eb2b64fffcb784c58c97f840c6d7fcd537ea41aee23425e2f30e605211462f",
+    "after": "ad524a0517dd9ab965f49a438fa317bfe487cdaed42764bc6cda23b357c23238"
+  },
+  "physical/scripts/run_do_downloader.py": {
+    "before": "f70c7111ede9a4c49e23679ceecf5365df6b36b7f450393528dce10511704eb9",
+    "after": "2b83c314984539ebd47f88381dc0ccc179e9bb73343e5c352248849d9d3f9285"
+  },
+  "physical/scripts/do_recovery.py": {
+    "before": null,
+    "after": "f41890f9bd60c8aa023bbb3ccbf80c62fc7440dfa60189b243f9168d7568ddd6"
+  },
+  "azure/do_publication_calendar.py": {
+    "before": null,
+    "after": "06375b010e4138eff1823fa034448ab9005c1b1d043b9c5e600899600b8a4a80"
+  },
+  "azure/do_resilience_health.py": {
+    "before": null,
+    "after": "753ecc265b50ca0c83c1dc01f900610ff9d505e69d581e7781ce3f0ff8b233ed"
+  },
+  "azure/do_standby_snapshot.py": {
+    "before": null,
+    "after": "87808ba782ac10b2c28d27c7cad21404e7578685a60e1bb997d6aa86c470bece"
+  },
+  "azure/templates/maestro_servidores.html": {
+    "before": null,
+    "after": "7ce78596fed421d6f20c66019c3131c15a459061b54393a38cd8eb096bcbf407"
+  },
+  "azure/app.py": {
+    "before": "9052c9e654480ffcd41e26d373f53ee9d101a7c21ba3ea91791f0316148dc355",
+    "after": "1be9ed637683e0be5f9ec59f1cc00ebe2fa2df1a306bf0632a992f6171c193c3"
+  }
+}

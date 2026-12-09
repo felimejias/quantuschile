@@ -1,0 +1,2415 @@
+--- a/oracle/do_publication_calendar.py
++++ b/oracle/do_publication_calendar.py
+@@ -0,0 +1,114 @@
++"""Official publication evidence, independent of the host timezone or journal rotation.
++
++No billing, message delivery or synthetic publication records. A negative result is
++an observation at a time, never a permanent calendar exclusion.
++"""
++from __future__ import annotations
++import hashlib, html, json, os, re, tempfile, time
++import urllib.parse, urllib.request
++from datetime import date, datetime, timedelta
++from pathlib import Path
++from zoneinfo import ZoneInfo
++
++ZONE = ZoneInfo('America/Santiago')
++BASE = Path(__file__).resolve().parent
++HOST = 'www.diariooficial.interior.gob.cl'
++MONTHS = ('enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre').split()
++
++class SourceUnavailable(RuntimeError):
++    pass
++
++def atomic_json(path, value):
++    path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
++    fd, tmp = tempfile.mkstemp(prefix='.'+path.name+'.', dir=path.parent)
++    try:
++        with os.fdopen(fd, 'w', encoding='utf-8') as out:
++            json.dump(value, out, ensure_ascii=False, indent=2); out.flush(); os.fsync(out.fileno())
++        os.chmod(tmp, 0o640)
++        owner=path.parent.stat()
++        try: os.chown(tmp, owner.st_uid, owner.st_gid)
++        except PermissionError: pass
++        os.replace(tmp, path)
++    finally:
++        if os.path.exists(tmp): os.unlink(tmp)
++
++def parse_catalog(document, day):
++    day = date.fromisoformat(str(day))
++    text = html.unescape(re.sub(r'<[^>]+>', ' ', document)).lower()
++    text = re.sub(r'\s+', ' ', text)
++    if not re.search(rf'\b0?{day.day} de {MONTHS[day.month-1]} de {day.year}\b', text):
++        raise SourceUnavailable('catalog_date_mismatch')
++    editions = set()
++    for href in re.findall(r'href\s*=\s*[\"\x27]([^\"\x27]+)', document, re.I):
++        parsed = urllib.parse.urlparse(html.unescape(href))
++        if parsed.netloc and parsed.hostname != HOST: continue
++        query = urllib.parse.parse_qs(parsed.query)
++        for value in query.get('edition', []):
++            if query.get('date') == [day.strftime('%d-%m-%Y')] and re.fullmatch(r'\d{4,7}(?:-[A-Z0-9]+)?', value):
++                editions.add(value)
++        m = re.fullmatch(rf'/publicaciones/{day:%Y/%m/%d}/sumarios/(\d{{4,7}}(?:-[A-Z0-9]+)?)\.pdf', parsed.path)
++        if m: editions.add(m.group(1))
++    if editions: return {'status':'published', 'editions':sorted(editions)}
++    empty_path = f'/publicaciones/{day:%Y/%m/%d}/sumarios/.pdf'
++    if empty_path in document and 'no existen publicaciones en esta edición en la fecha seleccionada' in text:
++        return {'status':'no_publication', 'editions':[]}
++    raise SourceUnavailable('catalog_format_unrecognized')
++
++def publication_evidence(day, base=BASE, *, refresh=False, now=None, fetch=None, persist=True):
++    day = date.fromisoformat(str(day)); now = time.time() if now is None else now
++    cache = Path(base)/'data/do_publication_evidence'/f'{day}.json'
++    if not refresh:
++        try:
++            old = json.loads(cache.read_text())
++            age = now-float(old['checked_at'])
++            if old.get('date') == str(day) and 0 <= age < (600 if old.get('status') != 'source_error' else 60):
++                return old
++        except (OSError, ValueError, KeyError, TypeError): pass
++    url = f'https://{HOST}/edicionelectronica/index.php?date={day:%d-%m-%Y}'
++    result = {'date':str(day),'checked_at':now,'source':url,'editions':[]}
++    try:
++        if fetch:
++            raw = fetch(url)
++        else:
++            req = urllib.request.Request(url, headers={'User-Agent':'QuantusPublicationEvidence/1.0'})
++            with urllib.request.urlopen(req, timeout=6) as response:
++                if urllib.parse.urlparse(response.url).hostname != HOST or response.status != 200:
++                    raise SourceUnavailable('unexpected_response')
++                raw = response.read(2_000_001)
++            if len(raw)>2_000_000: raise SourceUnavailable('catalog_too_large')
++        if isinstance(raw, bytes): raw=raw.decode('utf-8', errors='replace')
++        result.update(parse_catalog(raw, day))
++        result['sha256']=hashlib.sha256(raw.encode()).hexdigest()
++    except Exception as exc:
++        result.update(status='source_error',error=type(exc).__name__+':'+str(exc)[:160])
++    if persist:
++        try: atomic_json(cache, result)
++        except OSError: result['cache_write_failed']=True
++    return result
++
++def latest_publication(day, base=BASE, *, lookup=None, days=7):
++    lookup=lookup or (lambda value:publication_evidence(value,base))
++    for offset in range(days):
++        candidate=date.fromisoformat(str(day))-timedelta(days=offset)
++        evidence=lookup(candidate)
++        if evidence['status'] in ('published','source_error'): return evidence
++    return {'status':'source_error','date':str(day),'error':'no_verified_publication_in_window','editions':[]}
++
++def edition_coverage(payload):
++    if payload.get('ediciones'): return {str(x) for x in payload['ediciones']}
++    # Legacy files can only prove the editions actually present in their articles.
++    return {str(a['edicion']) for a in payload.get('articulos',[]) if a.get('edicion')}
++
++def record_observation(base, name, payload):
++    """Bounded history used for stability observation; no PII or provider data."""
++    import fcntl
++    folder=Path(base)/'data/do_resilience'; folder.mkdir(parents=True,exist_ok=True)
++    with open(folder/(name+'.lock'),'a') as lock:
++        fcntl.flock(lock,fcntl.LOCK_EX)
++        path=folder/(name+'.json')
++        try: old=json.loads(path.read_text())
++        except (OSError,ValueError): old={}
++        now=time.time()
++        history=[r for r in old.get('history',[]) if r.get('at',0)>now-8*86400][-11999:]
++        sample={'at':now,**payload}; history.append(sample)
++        atomic_json(path,{'started_at':old.get('started_at',now),'updated_at':now,'latest':sample,'history':history})
+--- a/oracle/do_resilience_health.py
++++ b/oracle/do_resilience_health.py
+@@ -0,0 +1,67 @@
++"""Small, private snapshots. Loading the dashboard never contacts another server."""
++import argparse,json,os,shutil,socket,subprocess,time
++from pathlib import Path
++from datetime import datetime,timezone
++from zoneinfo import ZoneInfo
++from do_publication_calendar import atomic_json
++BASE=Path(__file__).resolve().parent
++NAMES={'oracle':'Oracle · Tier 1','azure':'Azure · Tier 2','physical':'Físico · Tier 3'}
++UNITS={
++ 'oracle':['quantus-portal.service','quantus-do-daily.service','quantus-do-watchdog.timer','quantus-do-billing.timer','quantus-export-standby.timer'],
++ 'azure':['quantus-portal.service','quantus-portal-standby-sync.timer'],
++ 'physical':['quantus-do-downloader.service','quantus-do-provision.timer','quantus-do-billing-monitor.timer','quantus-do-cross-watchdog.timer']}
++def read(path):
++ try:return json.loads(Path(path).read_text())
++ except (OSError,ValueError):return {}
++def collect(node,base=BASE):
++ disk=shutil.disk_usage('/'); mem={}
++ for line in Path('/proc/meminfo').read_text().splitlines():
++  k,v=line.split(':',1);mem[k]=int(v.split()[0])//1024
++ total=mem['MemTotal'];available=mem['MemAvailable'];services={}
++ for unit in UNITS[node]:
++  p=subprocess.run(['systemctl','show',unit,'-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStatus'],capture_output=True,text=True,timeout=3)
++  services[unit]=dict(line.split('=',1) for line in p.stdout.splitlines() if '=' in line)
++ result={'node':node,'observed_at':time.time(),'name':NAMES[node],'hostname':socket.gethostname(),
++  'disk':{'total_gb':round(disk.total/2**30,1),'used_gb':round(disk.used/2**30,1),'free_gb':round(disk.free/2**30,1),'used_pct':round(100*disk.used/disk.total,1)},
++  'ram':{'total_mb':total,'used_mb':total-available,'free_mb':available,'used_pct':round(100*(total-available)/total,1)},'services':services}
++ state=read(Path(base)/'data'/('do_watchdog_state.json' if node=='oracle' else 'do_tier3_cross_watchdog_state.json'))
++ result['watchdog']={k:state.get(k) for k in ['last_run_ts','last_ok','last_edition_state','last_issue_codes','commercial_chain']}
++ result['replication']=read(Path(base)/'data/do_resilience/replication.json')
++ result['observation']=read(Path(base)/f'data/do_resilience/{node}.json').get('started_at')
++ atomic_json(Path(base)/'data/do_resilience/node.json',result)
++ return result
++def get_snapshot(base=BASE,now=None):
++ now=time.time() if now is None else now;directory=Path(base)/'data/do_resilience'
++ data=read(directory/'cluster.json');local=read(directory/'node.json')
++ if local.get('node'):data[local['node']]=local
++ out={'generated_at':datetime.fromtimestamp(now,timezone.utc).isoformat(),'nodes':[]}
++ for name in ('oracle','azure','physical'):
++  node=data.get(name,{})
++  age=now-node.get('observed_at',0)
++  fresh=0<=age<=180
++  node={**node,'name':NAMES[name],'node':name,'fresh':fresh,'age_seconds':round(age) if node else None,'status':'ONLINE' if fresh else 'SIN DATOS RECIENTES'}
++  if not fresh:node.update(disk={},ram={},services={})
++  node.setdefault('disk',{});node.setdefault('ram',{});node.setdefault('services',{})
++  node['observed_label']=datetime.fromtimestamp(node['observed_at'],ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M:%S') if node.get('observed_at') else 'Sin datos'
++  node['watchdog_fresh']=fresh and 0 <= now-(node.get('watchdog') or {}).get('last_run_ts',0) <= 1200 if (node.get('watchdog') or {}).get('last_run_ts') else False
++  node['role']={'oracle':'Web y autoridad de pagos','azure':'Respaldo; promoción de pagos no habilitada','physical':'Ingesta y procesamiento'}[name]
++  node['sentinel_status']='SIN DATOS' if not fresh else ('WARNING' if node['disk'].get('used_pct',100)>=65 else 'NORMAL')
++  out['onprem' if name=='physical' else name]=node;out['nodes'].append(node)
++ return out
++def main():
++ parser=argparse.ArgumentParser();parser.add_argument('--node',choices=NAMES,required=True);args=parser.parse_args()
++ local=collect(args.node);directory=BASE/'data/do_resilience'
++ if args.node=='oracle':
++  cluster={'oracle':local,'azure':read('/var/lib/quantus-resilience-inbox/azure.json')}
++  try:
++   p=subprocess.run(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=4','root@100.117.44.3','cat /opt/quantus/portal/data/do_resilience/node.json'],capture_output=True,text=True,timeout=8)
++   cluster['physical']=json.loads(p.stdout)
++  except (subprocess.SubprocessError,ValueError,OSError):cluster['physical']=read(directory/'cluster.json').get('physical',{})
++  atomic_json(directory/'cluster.json',cluster)
++ elif args.node=='azure':
++  p=subprocess.run(['scp','-q','-o','BatchMode=yes','-o','ConnectTimeout=5','-i','/home/felipemejias/.ssh/id_pjud_backup_ed25519',str(directory/'node.json'),'pjudbak@100.108.188.15:/var/lib/quantus-resilience-inbox/azure.next.json'],capture_output=True,text=True,timeout=15)
++  if p.returncode:raise RuntimeError('telemetry_upload_failed')
++  p=subprocess.run(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=5','-i','/home/felipemejias/.ssh/id_pjud_backup_ed25519','pjudbak@100.108.188.15','mv /var/lib/quantus-resilience-inbox/azure.next.json /var/lib/quantus-resilience-inbox/azure.json'],capture_output=True,text=True,timeout=10)
++  if p.returncode:raise RuntimeError('telemetry_publish_failed')
++ print(json.dumps({'node':args.node,'observed_at':local['observed_at']}))
++if __name__=='__main__':main()
+--- a/oracle/do_standby_snapshot.py
++++ b/oracle/do_standby_snapshot.py
+@@ -0,0 +1,91 @@
++"""Coherent SQLite recovery snapshots. Never promotes a second billing writer."""
++import argparse,fcntl,hashlib,json,os,re,shutil,sqlite3,subprocess,tempfile,time
++from pathlib import Path
++from contextlib import closing
++from do_publication_calendar import atomic_json
++BASE=Path(__file__).resolve().parent
++FILES={'quantus_ecosystem.db':'data/quantus_ecosystem.db','do_intelligence.sqlite3':'data/do_intelligence.sqlite3','do_people.json':'do_people.json'}
++def digest(path):
++ h=hashlib.sha256()
++ with open(path,'rb') as f:
++  for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
++ return h.hexdigest()
++def validate(folder,manifest):
++ if set(manifest['files'])!=set(FILES):raise ValueError('snapshot_file_set_mismatch')
++ for name,info in manifest['files'].items():
++  path=Path(folder)/name
++  if path.stat().st_size!=info['bytes'] or digest(path)!=info['sha256']:raise ValueError('snapshot_hash_mismatch:'+name)
++  if name.endswith(('.db','.sqlite3')):
++   with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as conn:
++    if conn.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise ValueError('snapshot_integrity_failed:'+name)
++  else:
++   if not isinstance(json.loads(path.read_text()),list):raise ValueError('people_invalid')
++ with closing(sqlite3.connect((Path(folder)/'quantus_ecosystem.db').resolve().as_uri()+'?mode=ro',uri=True)) as conn:
++  required={'do_billing_orders','do_billing_payments','do_billing_periods','do_billing_outbox','clientes'}
++  actual={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
++  if not required<=actual:raise ValueError('canonical_schema_missing')
++  if conn.execute('SELECT count(*) FROM (SELECT rut FROM clientes GROUP BY rut HAVING count(*)>1)').fetchone()[0]:raise ValueError('duplicate_client_identity')
++ return True
++def publish_link(root,generation):
++ link=Path(root)/'.current.next'
++ if link.is_symlink():link.unlink()
++ link.symlink_to(generation);os.replace(link,Path(root)/'current')
++def export(root,base=BASE):
++ root=Path(root);root.mkdir(parents=True,exist_ok=True)
++ with open(root/'.lock','a') as lock:
++  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
++  generation=time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+os.urandom(3).hex()
++  folder=root/generation;folder.mkdir(mode=0o750)
++  manifest={'version':1,'generation':generation,'created_at':time.time(),'files':{},'billing_writer':'oracle','promotion':'requires_fencing_and_compatible_runtime'}
++  for name,rel in FILES.items():
++   target=folder/name;source=Path(base)/rel
++   if name.endswith(('.db','.sqlite3')):
++    with closing(sqlite3.connect(source.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as src,closing(sqlite3.connect(target)) as dst:src.backup(dst,pages=256,sleep=.05)
++   else:shutil.copyfile(source,target)
++   os.chmod(target,0o640)
++   manifest['files'][name]={'bytes':target.stat().st_size,'sha256':digest(target)}
++  atomic_json(folder/'manifest.json',manifest);validate(folder,manifest);publish_link(root,generation)
++  # Retain a bounded recovery window, never remove the current generation.
++  for old in sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink() and re.fullmatch(r'\d{8}T\d{6}Z-[a-f0-9]{6}',p.name))[:-4]:shutil.rmtree(old)
++  atomic_json(Path(base)/'data/do_resilience/replication.json',{'status':'export_verified','at':time.time(),'generation':generation,'files':list(FILES)})
++  return manifest
++def restore_read_model(source,target,timeout=20):
++ # SQLite's backup transaction keeps open WAL readers valid; replacing the
++ # pathname would strand their connections on an obsolete inode.
++ deadline=time.monotonic()+timeout
++ def progress(status,remaining,total):
++  if time.monotonic()>deadline:raise TimeoutError('standby_live_database_busy')
++ with closing(sqlite3.connect(Path(source).resolve().as_uri()+'?mode=ro',uri=True)) as src,closing(sqlite3.connect(target,timeout=2)) as dst:
++  src.backup(dst,pages=256,progress=progress,sleep=.05)
++def receive(root,base=BASE):
++ root=Path(root);root.mkdir(parents=True,exist_ok=True)
++ options=['-q','-o','BatchMode=yes','-o','ConnectTimeout=8','-i','/home/felipemejias/.ssh/id_pjud_backup_ed25519']
++ remote='pjudbak@100.108.188.15:/var/backups/quantus-standby/resilience/'
++ with open(root/'.lock','a') as lock:
++  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
++  with tempfile.TemporaryDirectory(prefix='.incoming-',dir=root) as temporary:
++   folder=Path(temporary)
++   subprocess.run(['scp',*options,remote+'current/manifest.json',str(folder/'manifest.json')],check=True,timeout=25,capture_output=True)
++   manifest=json.loads((folder/'manifest.json').read_text());generation=manifest['generation']
++   if not re.fullmatch(r'\d{8}T\d{6}Z-[a-f0-9]{6}',generation):raise ValueError('generation_invalid')
++   if not 0 <= time.time()-manifest['created_at'] <= 1800:raise ValueError('snapshot_stale')
++   for name in FILES:subprocess.run(['scp',*options,remote+generation+'/'+name,str(folder/name)],check=True,timeout=45,capture_output=True)
++   validate(folder,manifest)
++   final=root/generation
++   if not final.exists():shutil.copytree(folder,final)
++   publish_link(root,generation)
++   # Preserve the existing read-model synchronization, after manifest validation.
++   # Canonical billing remains isolated; no live financial database is overwritten.
++   for name,relative in [('do_people.json','do_people.json'),('do_intelligence.sqlite3','data/do_intelligence.sqlite3')]:
++    target=Path(base)/relative
++    if name.endswith('.sqlite3'):
++     restore_read_model(final/name,target)
++    else:
++     tmp=target.with_name(target.name+'.resilience-next');shutil.copyfile(final/name,tmp);os.chmod(tmp,0o640);os.replace(tmp,target)
++  for old in sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink() and re.fullmatch(r'\d{8}T\d{6}Z-[a-f0-9]{6}',p.name))[:-4]:shutil.rmtree(old)
++  atomic_json(Path(base)/'data/do_resilience/replication.json',{'status':'recovery_copy_verified','at':time.time(),'generation':generation,'files':list(FILES),'billing_failover':'not_promoted'})
++  return manifest
++if __name__=='__main__':
++ p=argparse.ArgumentParser();p.add_argument('action',choices=['export','receive']);p.add_argument('--root',required=True);a=p.parse_args()
++ result=(export if a.action=='export' else receive)(a.root)
++ print(json.dumps({'status':'verified','generation':result['generation'],'files':list(result['files'])}))
+--- a/oracle/do_ediciones.py
++++ b/oracle/do_ediciones.py
+@@ -4,6 +4,9 @@
+ import time
+ import datetime
+ import unicodedata
++from pathlib import Path
++from zoneinfo import ZoneInfo
++from do_publication_calendar import publication_evidence, SourceUnavailable, atomic_json, edition_coverage
+ 
+ import requests
+ from pypdf import PdfReader
+@@ -191,28 +194,10 @@
+ 
+ 
+ def edicion_del_dia(fecha_iso=None):
+-    fecha_iso = fecha_iso or datetime.date.today().isoformat()
+-    estado = cargar_estado()
+-    base_edicion = estado.get("edicion", 44512)
+-    base_fecha = estado.get("fecha", "2026-07-30")
+-    diff = _dias_utiles_entre(base_fecha, fecha_iso)
+-    candidatos = [base_edicion + diff, base_edicion + diff + 1, base_edicion + diff + 2,
+-                  base_edicion + diff + 3, base_edicion + diff - 1, base_edicion + diff - 2,
+-                  base_edicion + diff + 4]
+-    vistos = []
+-    for edicion in candidatos:
+-        if edicion in vistos:
+-            continue
+-        vistos.append(edicion)
+-        data = descargar_pdf(_url_sumario(fecha_iso, edicion))
+-        if data is None:
+-            continue
+-        texto = _leer_texto_pdf_rapido(data)
+-        if _validar_sumario(texto, edicion):
+-            guardar_estado(fecha_iso, edicion)
+-            return edicion
+-        print(f"  [do_ediciones] {fecha_iso}: candidato edicion {edicion} no corresponde")
+-    return None
++    fecha_iso = fecha_iso or datetime.datetime.now(ZoneInfo('America/Santiago')).date().isoformat()
++    evidence = publication_evidence(fecha_iso, BASE_DIR)
++    if evidence['status'] == 'source_error': raise SourceUnavailable(evidence.get('error','source_error'))
++    return evidence['editions'][0] if evidence['editions'] else None
+ 
+ 
+ def _leer_texto_pdf_rapido(data):
+@@ -306,42 +291,46 @@
+     return meta
+ 
+ 
+-def descargar_edicion(fecha_iso=None, forzar=False, solo_meta=False):
+-    fecha_iso = fecha_iso or datetime.date.today().isoformat()
++def _descargar_edicion_locked(fecha_iso=None, forzar=False, solo_meta=False):
++    fecha_iso = fecha_iso or datetime.datetime.now(ZoneInfo('America/Santiago')).date().isoformat()
+     carpeta_dia = os.path.join(EDICIONES_DIR, fecha_iso)
+     sumario_path = os.path.join(carpeta_dia, "sumario.pdf")
+     index_path = os.path.join(carpeta_dia, "articulos.json")
++
++    evidence = publication_evidence(fecha_iso, BASE_DIR, refresh=forzar)
++    if evidence['status'] == 'source_error':
++        raise SourceUnavailable(evidence.get('error', 'source_error'))
++    if evidence['status'] == 'no_publication': return None
++    editions = evidence['editions']
+ 
+     if not forzar and os.path.exists(index_path):
+         try:
+             with open(index_path, "r", encoding="utf-8") as f:
+                 cache = json.load(f)
+-            if cache.get("fallidos", 0) == 0 and cache.get("texto_vacio", 0) == 0 and cache.get("parser_version") == 2:
++            if cache.get("coverage_complete") and cache.get("parser_version") == 2 and edition_coverage(cache) == set(editions):
+                 return cache
+             print(f"[do_ediciones] {fecha_iso}: cache parcial ({cache.get('fallidos')} fallidos) — completando faltantes...", flush=True)
+         except Exception:
+             pass
+ 
+-    print(f"[do_ediciones] Buscando edicion para {fecha_iso}...")
+-    edicion = edicion_del_dia(fecha_iso)
+-    if edicion is None:
+-        print(f"[do_ediciones] {fecha_iso}: no hay edicion publicada aun (retraso/feriado).")
+-        return None
+-
+-    data_sumario = descargar_pdf(_url_sumario(fecha_iso, edicion))
+-    if data_sumario is None:
+-        print(f"[do_ediciones] No se pudo bajar el sumario de la edicion {edicion}.")
+-        return None
+-
+-    texto_sumario = _leer_texto_pdf_rapido(data_sumario)
+-    metas = _parsear_sumario(texto_sumario, fecha_iso, edicion)
+-    print(f"[do_ediciones] Edicion {edicion} ({fecha_iso}): {len(metas)} publicaciones en el sumario.")
+-
++    edicion = editions[0]
+     os.makedirs(carpeta_dia, exist_ok=True)
+     articulos_dir = os.path.join(carpeta_dia, "articulos")
+     os.makedirs(articulos_dir, exist_ok=True)
+-    with open(sumario_path, "wb") as f:
+-        f.write(data_sumario)
++    metas = []
++    for edition_id in editions:
++        data_sumario = descargar_pdf(_url_sumario(fecha_iso, edition_id))
++        if data_sumario is None:
++            raise SourceUnavailable('summary_download_failed:' + edition_id)
++        texto_sumario = _leer_texto_pdf_rapido(data_sumario)
++        parsed = _parsear_sumario(texto_sumario, fecha_iso, edition_id)
++        if not parsed:
++            raise SourceUnavailable('summary_empty_or_unrecognized:' + edition_id)
++        metas.extend(parsed)
++        with open(os.path.join(carpeta_dia, 'sumario-' + edition_id + '.pdf'), 'wb') as output:
++            output.write(data_sumario)
++    if len({m['cve'] for m in metas}) != len(metas):
++        raise SourceUnavailable('duplicate_cve_in_catalog')
+ 
+     articulos = []
+     fallidos = 0
+@@ -351,7 +340,7 @@
+         meta["archivo_pdf"] = destino
+         if not forzar and os.path.exists(destino):
+             meta["texto"] = _leer_texto_pdf(destino)
+-            meta["url"] = _url_articulo(fecha_iso, edicion, meta["carpeta"], meta["cve"])
++            meta["url"] = _url_articulo(fecha_iso, meta["edicion"], meta["carpeta"], meta["cve"])
+             meta["bytes"] = os.path.getsize(destino)
+             articulos.append(meta)
+         else:
+@@ -389,6 +378,7 @@
+     resultado = {
+         "fecha": fecha_iso,
+         "edicion": edicion,
++        "ediciones": editions,
+         "articulos": articulos,
+         "descargado_en": datetime.datetime.now().isoformat(),
+         "fallidos": fallidos,
+@@ -398,10 +388,20 @@
+         "esperados": len(metas),
+         "coverage_complete": bool(metas) and len(articulos)==len(metas) and not fallidos and not cuarentena and all(a.get("texto", "").strip() for a in articulos),
+     }
+-    with open(index_path, "w", encoding="utf-8") as f:
+-        json.dump(resultado, f, indent=2, ensure_ascii=False)
++    atomic_json(index_path, resultado)
+     return resultado
+ 
++
++
++def descargar_edicion(fecha_iso=None, forzar=False, solo_meta=False):
++    import fcntl
++    fecha_iso = fecha_iso or datetime.datetime.now(ZoneInfo('America/Santiago')).date().isoformat()
++    datetime.date.fromisoformat(fecha_iso)
++    os.makedirs(EDICIONES_DIR, exist_ok=True)
++    with open(os.path.join(EDICIONES_DIR, '.download-' + fecha_iso + '.lock'), 'a') as lock:
++        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
++        except BlockingIOError: raise SourceUnavailable('download_already_running:' + fecha_iso)
++        return _descargar_edicion_locked(fecha_iso, forzar, solo_meta)
+ 
+ 
+ def _validar_integridad_articulo(art):
+--- a/oracle/do_edge_archive.py
++++ b/oracle/do_edge_archive.py
+@@ -1,41 +1,74 @@
+-"""Verified offload of complete edge folders; never overwrites physical working editions."""
+-import hashlib,json,shutil,subprocess,tarfile,tempfile
++"""Bounded verified offload. A failed or uncertain transfer always retains the source."""
++import hashlib,json,shutil,subprocess,tarfile,tempfile,time
+ from pathlib import Path
+-
+-def offload(base,keep=3):
+-    directory=Path(base)/'data/do_ediciones'
+-    folders=sorted(p for p in directory.glob('????-??-??') if p.is_dir())
+-    results=[]
+-    for folder in folders[:-keep]:
+-        index=folder/'articulos.json'
+-        if not index.exists():results.append({'date':folder.name,'status':'retained_no_index'});continue
+-        payload=json.loads(index.read_text())
+-        if payload.get('fallidos') or payload.get('texto_vacio') or not payload.get('articulos'):
+-            results.append({'date':folder.name,'status':'retained_incomplete'});continue
+-        try:
+-            with tempfile.TemporaryDirectory(prefix='do-offload-') as tmp:
+-                archive=Path(tmp)/(folder.name+'.tar.gz')
+-                with tarfile.open(archive,'w:gz') as tar:tar.add(folder,arcname=folder.name)
+-                digest=hashlib.sha256(archive.read_bytes()).hexdigest()
+-                remote='/opt/quantus/backups/cloud_offload/diario-oficial/'+folder.name+'-'+digest+'.tar.gz'
+-                subprocess.run(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=8','root@100.117.44.3','mkdir -p /opt/quantus/backups/cloud_offload/diario-oficial'],check=True,capture_output=True,timeout=15)
+-                subprocess.run(['scp','-q','-o','BatchMode=yes','-o','ConnectTimeout=8',str(archive),'root@100.117.44.3:'+remote],check=True,capture_output=True,timeout=120)
+-                code="""import hashlib,json,sys,tarfile
++from do_publication_calendar import atomic_json,publication_evidence,edition_coverage
++def sha(path):
++ h=hashlib.sha256()
++ with open(path,'rb') as f:
++  for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
++ return h.hexdigest()
++def _offload_locked(base,keep=3):
++ directory=Path(base)/'data/do_ediciones';results=[];attempted=0
++ folders=sorted(p for p in directory.glob('????-??-??') if p.is_dir())
++ for folder in folders[:-keep]:
++  index=folder/'articulos.json'
++  try:payload=json.loads(index.read_text())
++  except (OSError,ValueError):results.append({'date':folder.name,'status':'retained_no_valid_index'});continue
++  if not payload.get('coverage_complete'):
++   results.append({'date':folder.name,'status':'retained_incomplete'});continue
++  evidence=publication_evidence(folder.name,base)
++  if evidence['status']!='published' or set(evidence['editions'])-edition_coverage(payload):
++   results.append({'date':folder.name,'status':'retained_catalog_unverified'});continue
++  if attempted>=1:results.append({'date':folder.name,'status':'pending_next_cycle'});continue
++  attempted+=1
++  try:
++   with tempfile.TemporaryDirectory(prefix='do-offload-') as tmp:
++    archive=Path(tmp)/(folder.name+'.tar.gz')
++    with tarfile.open(archive,'w:gz',compresslevel=1) as tar:
++     tar.add(index,arcname=folder.name+'/articulos.json')
++     for child in folder.iterdir():
++      if child!=index:tar.add(child,arcname=folder.name+'/'+child.name)
++    digest=sha(archive);identity=sha(index)
++    remote='/opt/quantus/backups/cloud_offload/diario-oficial/'+folder.name+'-'+identity+'.tar.gz'
++    opts=['-o','BatchMode=yes','-o','ConnectTimeout=8']
++    subprocess.run(['ssh',*opts,'root@100.117.44.3','mkdir -p /opt/quantus/backups/cloud_offload/diario-oficial'],check=True,capture_output=True,timeout=15)
++    subprocess.run(['scp','-q',*opts,str(archive),'root@100.117.44.3:'+remote+'.part'],check=True,capture_output=True,timeout=300)
++    code="""import hashlib,json,os,sys,tarfile,sqlite3
+ sys.path.insert(0,'/opt/quantus/portal')
+ import do_historico
+ path,expected,member=sys.argv[1:]
+-assert hashlib.sha256(open(path,'rb').read()).hexdigest()==expected
+-with tarfile.open(path) as archive:
+- data=json.load(archive.extractfile(member))
++h=hashlib.sha256()
++with open(path+'.part','rb') as f:
++ for block in iter(lambda:f.read(1048576),b''):h.update(block)
++if h.hexdigest()!=expected:raise ValueError('transfer_hash_mismatch')
++os.replace(path+'.part',path)
++with tarfile.open(path,mode='r|gz') as archive:
++ first=next(iter(archive))
++ if first.name!=member:raise ValueError('index_not_first')
++ data=json.load(archive.extractfile(first))
+ do_historico.guardar_publicaciones(data['articulos'])
+-print('VERIFIED')
++conn=sqlite3.connect('file:/opt/quantus/portal/data/do_historico.db?mode=ro',uri=True,timeout=15)
++for article in data['articulos']:
++ row=conn.execute('SELECT cve,fecha FROM publicaciones WHERE url=?',(article['url'],)).fetchone()
++ if not row or str(row[0])!=str(article['cve']) or row[1]!=article['fecha']:raise ValueError('archive_ingestion_unverified')
++print(json.dumps({'verified':True,'sha256':expected,'articles':len(data['articulos'])}))
+ """
+-                command='python3 - '+remote+' '+digest+' '+folder.name+'/articulos.json'
+-                outcome=subprocess.run(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=8','root@100.117.44.3',command],input=code,text=True,capture_output=True,check=True,timeout=90)
+-                if outcome.stdout.strip()!='VERIFIED':raise ValueError('offload_not_verified')
+-                # Only the verified folder is pruned, preserving the newest three.
+-                shutil.rmtree(folder)
+-                results.append({'date':folder.name,'status':'archived_verified','sha256':digest})
+-        except (OSError,subprocess.SubprocessError,ValueError):
+-            results.append({'date':folder.name,'status':'retained_offload_failed'})
+-    return results
++    outcome=subprocess.run(['ssh',*opts,'root@100.117.44.3','python3 - '+remote+' '+digest+' '+folder.name+'/articulos.json'],input=code,text=True,capture_output=True,check=True,timeout=300)
++    receipt=json.loads(outcome.stdout.strip().splitlines()[-1])
++    if receipt.get('verified') is not True or receipt.get('sha256')!=digest or receipt.get('articles')!=len(payload['articulos']):raise ValueError('receipt_invalid')
++    if sha(index)!=identity:raise ValueError('source_changed_during_archive')
++    # Source removal only after hash, ingestion and receipt all match.
++    shutil.rmtree(folder)
++    results.append({'date':folder.name,'status':'archived_verified','sha256':digest})
++  except (OSError,subprocess.SubprocessError,ValueError,IndexError) as exc:
++   results.append({'date':folder.name,'status':'retained_offload_failed','error_type':type(exc).__name__,'returncode':getattr(exc,'returncode',None)})
++ atomic_json(Path(base)/'data/do_resilience/archive.json',{'at':time.time(),'results':results})
++ return results
++
++def offload(base,keep=3):
++ import fcntl
++ folder=Path(base)/'data/do_resilience';folder.mkdir(parents=True,exist_ok=True)
++ with open(folder/'archive.lock','a') as lock:
++  try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
++  except BlockingIOError:return [{'status':'archive_already_running'}]
++  return _offload_locked(base,keep)
+--- a/oracle/do_personas_monitor.py
++++ b/oracle/do_personas_monitor.py
+@@ -275,12 +275,13 @@
+     return False
+ 
+ 
+-def marcar_notificado(history, nombre, link, origen="edicion"):
++def marcar_notificado(history, nombre, link, origen="edicion", delivery_status="legacy_unverified"):
+     history.append({
+         "nombre": nombre,
+         "link": link,
+         "fecha_descubrimiento": time.strftime("%Y-%m-%d %H:%M:%S"),
+         "origen": origen,
++        "delivery_status": delivery_status,
+     })
+     save_json(HISTORY_FILE, history)
+ 
+@@ -312,7 +313,6 @@
+         f"Saludos,<br>"
+         f"<b>Quantus Legal Bot</b>"
+     )
+-    send_email("felipe.mejias.g@gmail.com", subject, body, attachments=attachments)
+ 
+     # Comunicacion al cliente: correo + WhatsApp via dispatcher con
+     # auditoria, anti-duplicado y plantillas profesionales.
+@@ -322,7 +322,7 @@
+     if linkedin_configured():
+         canales.append("linkedin")
+     cruce_modules = sorted({m.get("source_module", "") for m in registry_matches if m.get("source_module")})
+-    dispatch(
++    result = dispatch(
+         "diario_oficial",
+         "official_match_alert",
+         client={
+@@ -353,7 +353,12 @@
+             "matches_found": 1,
+         },
+     )
+-    marcar_notificado(history, nombre, link, origen=origen)
++    email_result = result.get('channels', {}).get('email', {})
++    status = email_result.get('status')
++    if status not in ('sent','smtp_accepted','skipped_duplicate','pending'):
++        raise RuntimeError('delivery_not_accepted:' + str(status))
++    marcar_notificado(history, nombre, link, origen=origen, delivery_status=status)
++    return result
+ 
+ 
+ def _ultima_edicion_cache():
+--- a/oracle/do_billing/web.py
++++ b/oracle/do_billing/web.py
+@@ -118,7 +118,12 @@
+     @bp.post('/api/do-billing/provision/claim')
+     @auth('DO_BILLING_PROVISION_TOKEN')
+     def provision_claim():
+-        dbstore,_=components();return jsonify(job=dbstore.claim_provision('physical-monitor',lease_seconds=120))
++        dbstore,_=components()
++        job=dbstore.claim_provision('physical-monitor',lease_seconds=120)
++        from do_publication_calendar import atomic_json
++        from pathlib import Path
++        atomic_json(Path(dbstore.db_path).parent/'do_provision_heartbeat.json', {'at':time.time(),'status':'ok'})
++        return jsonify(job=job)
+     @bp.post('/api/do-billing/monitor/targets')
+     @auth('DO_BILLING_PROVISION_TOKEN')
+     def monitor_targets():
+--- a/oracle/scripts/do_health_watchdog.py
++++ b/oracle/scripts/do_health_watchdog.py
+@@ -26,6 +26,8 @@
+ sys.path.insert(0, str(BASE))
+ sys.path.insert(0, str(BASE / 'scripts'))
+ 
++from do_publication_calendar import publication_evidence, latest_publication, edition_coverage, record_observation
++
+ CHILE_TZ = ZoneInfo('America/Santiago')
+ DEFAULT_STATE_FILE = BASE / 'data' / 'do_watchdog_state.json'
+ DEFAULT_DB_PATH = Path(os.getenv('DO_BILLING_DB_PATH', '') or (BASE / 'data' / 'quantus_ecosystem.db'))
+@@ -110,7 +112,7 @@
+ 
+ def classify_mp_payment(pid: str, state: dict) -> dict:
+     cache = state.setdefault('mp_cache', {})
+-    if pid in cache:
++    if pid in cache and 0 <= time.time()-cache[pid].get('checked_at',0) < (300 if cache[pid].get('error') else 3600):
+         return cache[pid]
+     info = {'checked': False, 'is_do': False, 'summary': ''}
+     try:
+@@ -147,6 +149,7 @@
+     except Exception as exc:
+         err = str(exc)
+         info = {'checked': True, 'is_do': False, 'error': err, 'summary': f'pid={pid} err={err}'}
++    info['checked_at'] = time.time()
+     cache[pid] = info
+     if len(cache) > 500:
+         for k in list(cache.keys())[:-300]:
+@@ -228,6 +231,8 @@
+                     add_issue(issues, 'CRITICAL', f'unlinked_do_payment:{pid}', f'Pago DO aprobado SIN VINCULAR ({pid})', f"reason={inc['reason_code']} status={row['status']}")
+             else:
+                 mp_info = classify_mp_payment(pid, state)
++                if mp_info.get('error'):
++                    add_issue(issues, 'WARNING', f'payment_unverified:{pid}', 'Pago pendiente de verificación', mp_info['error'])
+                 if mp_info.get('is_do'):
+                     add_issue(issues, 'CRITICAL', f'unlinked_do_payment:{pid}', f'Pago DO aprobado SIN VINCULAR ({pid})', mp_info.get('summary', pid))
+ 
+@@ -297,6 +302,8 @@
+         return summary
+     now_utc = datetime.now(timezone.utc)
+     now_cl = datetime.now(CHILE_TZ)
++    latest = latest_publication(now_cl.date(), db_path.parent.parent)
++    expected_date = latest['date'] if latest['status'] == 'published' else None
+     people = json.loads(people_file.read_text(encoding='utf-8'))
+     conn = sqlite3.connect(f'{db_path.as_uri()}?mode=ro', uri=True, timeout=5)
+     conn.row_factory = sqlite3.Row
+@@ -333,7 +340,7 @@
+             aud = conn.execute('SELECT window_end, received_at FROM do_monitor_audits WHERE order_id=? ORDER BY received_at DESC LIMIT 1', (oid,)).fetchone()
+             if not aud:
+                 broken.append('sin_monitoreo_tier3')
+-            elif now_cl.weekday() <= 5 and now_cl.hour >= 15 and aud['window_end'] < now_cl.date().isoformat():
++            elif expected_date and now_cl.hour >= 15 and str(aud['window_end'])[:10] < expected_date:
+                 broken.append(f"monitoreo_atrasado:{aud['window_end']}")
+             # Link 5->6: Hallazgos -> Notificación en outbox
+             unnotified = conn.execute("SELECT count(*) FROM do_monitor_findings f WHERE f.order_id=? AND NOT EXISTS (SELECT 1 FROM do_billing_outbox b WHERE b.order_id=f.order_id AND b.kind='legal_alert' AND b.logical_key='legal-alert:'||f.order_id||':'||f.publication_id AND b.status IN ('smtp_accepted','sent','pending'))", (oid,)).fetchone()[0]
+@@ -351,20 +358,24 @@
+ def check_daily_ingestion(issues: list[dict], ediciones_dir: Path, force_check_date: str = '') -> str:
+     now_cl = datetime.now(CHILE_TZ)
+     today_str = force_check_date or now_cl.date().isoformat()
+-    if not force_check_date and (now_cl.weekday() == 6 or now_cl.hour < 13):
+-        return 'SIN_PUBLICACION_OFICIAL' if now_cl.weekday() == 6 else 'PENDIENTE_HORARIO'
+-
++    evidence = publication_evidence(today_str, ediciones_dir.parent.parent)
++    if evidence['status'] == 'source_error':
++        add_issue(issues, 'WARNING', 'publication:source_unavailable', 'Fuente oficial no verificable', evidence.get('error','source_error'))
++        return 'FUENTE_NO_VERIFICABLE'
++    if evidence['status'] == 'no_publication':
++        return 'SIN_PUBLICACION_CONFIRMADA'
+     art_json = ediciones_dir / today_str / 'articulos.json'
+-    if not art_json.is_file() or art_json.stat().st_size < 100:
+-        if not force_check_date:
+-            _rc, out = run_cmd(['journalctl', '-u', 'quantus-do-daily.service', '--since', 'today', '-n', '20', '--no-pager'])
+-            if f'"date": "{today_str}", "available": false' in out:
+-                return 'SIN_PUBLICACION_OFICIAL'
+-        add_issue(issues, 'CRITICAL', f'ingestion_missing:{today_str}', f'Edición Diario Oficial {today_str} faltante', f'No existe {art_json} con contenido válido.')
++    if not art_json.is_file():
++        if not force_check_date and now_cl.hour < 13: return 'PENDIENTE_HORARIO'
++        add_issue(issues, 'CRITICAL', f'ingestion_missing:{today_str}', f'Edición publicada {today_str} pendiente de descarga', str(evidence['editions']))
+         return 'FALLA_DE_ANALISIS'
+ 
+     try:
+         payload = json.loads(art_json.read_text(encoding='utf-8'))
++        missing_editions = set(evidence['editions']) - edition_coverage(payload)
++        if missing_editions:
++            add_issue(issues, 'CRITICAL', f'ingestion_editions:{today_str}', 'Ediciones oficiales sin cobertura', ','.join(sorted(missing_editions)))
++            return 'FALLA_DE_ANALISIS'
+         arts = payload.get('articulos', [])
+         if not arts:
+             add_issue(issues, 'CRITICAL', f'ingestion_empty:{today_str}', f'Edición DO {today_str} sin artículos', f'{art_json} tiene 0 artículos.')
+@@ -410,25 +421,14 @@
+     return total
+ 
+ def check_tier3_heartbeat(issues: list[dict], nginx_log: Path) -> None:
+-    if not nginx_log.is_file():
+-        add_issue(issues, 'WARNING', 'tier3:nginx_log_missing', 'Log nginx no encontrado para latido Tier 3', str(nginx_log))
+-        return
+-    try:
+-        size = nginx_log.stat().st_size
+-        with open(nginx_log, 'rb') as fh:
+-            if size > 250_000:
+-                fh.seek(size - 250_000)
+-            tail = fh.read().decode('utf-8', errors='replace')
+-        matches = re.findall(r'\[(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2} [+-]\d{4})\] "POST /api/do-billing/provision/claim ', tail)
+-        if not matches:
+-            add_issue(issues, 'CRITICAL', 'tier3:heartbeat_lost', 'Sin registro reciente de provisión desde Tier 3', f'No hay POST /api/do-billing/provision/claim en {nginx_log}.')
+-            return
+-        last_dt = datetime.strptime(matches[-1], '%d/%b/%Y:%H:%M:%S %z')
+-        age_min = (datetime.now(timezone.utc) - last_dt.astimezone(timezone.utc)).total_seconds() / 60.0
+-        if age_min > 20:
+-            add_issue(issues, 'CRITICAL', 'tier3:heartbeat_lost', 'Monitor físico Tier 3 perdió conectividad/latido', f'Último POST /api/do-billing/provision/claim hace {age_min:.1f} minutos ({matches[-1]}).')
+-    except Exception as exc:
+-        add_issue(issues, 'WARNING', 'tier3:heartbeat_error', 'Error leyendo latido Tier 3', str(exc))
++    path = BASE/'data/do_provision_heartbeat.json'
++    try:
++        heartbeat=json.loads(path.read_text())
++        age=(time.time()-float(heartbeat['at']))/60
++        if age < -1 or age > 20:
++            add_issue(issues,'CRITICAL','tier3:heartbeat_lost','Latido de provisión atrasado',f'age_minutes={age:.1f}')
++    except (OSError,ValueError,KeyError,TypeError):
++        add_issue(issues,'WARNING','tier3:heartbeat_missing','Latido de provisión no verificado','No existe evidencia estructurada válida.')
+ 
+ 
+ def check_smtp_bounces(issues: list[dict], subscriber_emails: set[str]) -> int:
+@@ -597,7 +597,7 @@
+                 if sent:
+                     state['last_fingerprint'] = fp
+                     state['last_alert_ts'] = now
+-    elif prev_fp:
++    elif prev_fp and state.get('clean_runs',0) >= 1:
+         action = 'recovery'
+         subject = '[RECUPERADO DO] Todas las incidencias del Diario Oficial resueltas'
+         body = format_report_html('Recuperación confirmada — Diario Oficial', [])
+@@ -607,8 +607,12 @@
+                 state['last_fingerprint'] = ''
+                 state['last_alert_ts'] = now
+ 
++    state['clean_runs'] = 0 if issues else state.get('clean_runs',0)+1
++    state['last_issue_codes'] = [{'severity':i['severity'],'code':i['code']} for i in issues]
++    state['commercial_chain'] = chain_summary
+     if not args.dry_run:
+         save_state(state_file, state)
++        record_observation(BASE, 'oracle', {'ok':not issues,'edition_state':edition_state,'issues':state['last_issue_codes'],'commercial_chain':chain_summary})
+ 
+     print(json.dumps({
+         'ok': len(issues) == 0,
+--- a/oracle/scripts/do_oracle_rolling_scanner.py
++++ b/oracle/scripts/do_oracle_rolling_scanner.py
+@@ -80,15 +80,10 @@
+             snippet=c.get('snippet') or art.get('titulo') or ''
+             try:
+                 dpm.procesar_publicacion(person,snippet,link,history,origen='edicion_oracle')
+-            except BaseException:
+-                from mailer import send_email
+-                email_dest=(person.get('alertar_a') or person.get('email') or '').strip()
+-                subj=f"Alerta Diario Oficial: mención encontrada para {nombre}"
+-                body=f"Hola {nombre},<br><br>Se detectó una publicación en el Diario Oficial:<br><i>{snippet}</i><br><br><a href='{link}'>{link}</a>"
+-                if email_dest and '@' in email_dest:
+-                    send_email(email_dest,subj,body)
+-                send_email('felipe.mejias.g@gmail.com',subj,body)
+-                dpm.marcar_notificado(history,nombre,link,origen='edicion_oracle')
++            except Exception as exc:
++                log.error('Legacy delivery deferred: %s',type(exc).__name__)
++                # Never bypass DeliveryGuard or mark an uncertain delivery successful.
++                raise
+             alerts+=1
+     return {'people_checked':checked,'matches':matches,'alerts_sent':alerts}
+ 
+@@ -102,7 +97,6 @@
+     if download:
+         for delta in range(3):
+             day=today-timedelta(days=delta)
+-            if day.weekday()==6:continue
+             data=do_ediciones.descargar_edicion(day.isoformat())
+             ingestion.append({'date':day.isoformat(),'available':bool(data),'failed':data.get('fallidos',0) if data else None,'empty_text':data.get('texto_vacio',0) if data else None})
+     totals=[];extra_people=[]
+--- a/oracle/scripts/do_recovery.py
++++ b/oracle/scripts/do_recovery.py
+@@ -0,0 +1,45 @@
++"""Bounded download/ingestion recovery only. Does not import any mail or billing worker."""
++import argparse,fcntl,json,sys,time
++from pathlib import Path
++from datetime import datetime,timedelta
++BASE=Path(__file__).resolve().parents[1];sys.path.insert(0,str(BASE))
++from do_publication_calendar import publication_evidence,edition_coverage,atomic_json,ZONE
++def recover(node,base=BASE):
++ folder=base/'data/do_resilience';folder.mkdir(parents=True,exist_ok=True)
++ with open(folder/'recovery.lock','a') as lock:
++  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
++  state_path=folder/'recovery.json'
++  try:state=json.loads(state_path.read_text())
++  except (OSError,ValueError):state={}
++  today=datetime.now(ZONE).date();state['at']=time.time();state.pop('source_error',None)
++  state={k:v for k,v in state.items() if not (len(k)==10 and k[:4].isdigit() and k<str(today-timedelta(days=8)))}
++  for offset in range(3):
++   day=str(today-timedelta(days=offset));evidence=publication_evidence(day,base)
++   if evidence['status']=='source_error':state['source_error']=evidence.get('error');continue
++   if evidence['status']=='no_publication':continue
++   index=base/'data/do_ediciones'/day/'articulos.json'
++   try:data=json.loads(index.read_text())
++   except (OSError,ValueError):data={}
++   complete=data.get('coverage_complete') and set(evidence['editions'])<=edition_coverage(data)
++   job=state.setdefault(day,{'attempts':0,'next_at':0})
++   fingerprint=sorted(evidence['editions'])
++   if job.get('expected_editions')!=fingerprint:
++    job.clear();job.update(attempts=0,next_at=0,expected_editions=fingerprint)
++   if complete and (node!='physical' or job.get('ingested')):continue
++   if job.get('attempts',0)>=5 or job.get('next_at',0)>time.time():continue
++   job['attempts']=job.get('attempts',0)+1;job['next_at']=time.time()+min(21600,300*2**(job['attempts']-1));job['status']='running'
++   atomic_json(state_path,state)
++   try:
++    import do_ediciones
++    payload=do_ediciones.descargar_edicion(day)
++    if not payload or not payload.get('coverage_complete'):raise RuntimeError('download_incomplete')
++    if node=='physical':
++     import do_historico
++     do_historico.guardar_publicaciones(payload['articulos']);job['ingested']=True
++    job.update(status='complete',completed_at=time.time(),editions=payload['ediciones']);job.pop('error',None)
++   except Exception as exc:job.update(status='failed',error=type(exc).__name__+':'+str(exc)[:160])
++   break # at most one publication day per invocation
++  atomic_json(state_path,state)
++  return {k:v for k,v in state.items() if isinstance(v,dict)}
++if __name__=='__main__':
++ p=argparse.ArgumentParser();p.add_argument('--node',choices=['oracle','physical'],required=True);a=p.parse_args();print(json.dumps(recover(a.node)))
+--- a/oracle/templates/maestro_servidores.html
++++ b/oracle/templates/maestro_servidores.html
+@@ -1,533 +1,26 @@
+-<!DOCTYPE html>
+-<html lang="es">
+-<head>
+-  <meta charset="UTF-8">
+-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+-  <title>Telemetría de Servidores Multi-Cloud | Centro Maestro Quantus</title>
+-  <link rel="icon" type="image/png" href="{{ url_for('static', filename='quantus-logo-clean.png') }}">
+-  <meta name="theme-color" content="#06101f">
+-  <meta name="csrf-token" content="{{ csrf_token() }}">
+-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=20260729-maestro">
+-  <style>
+-    .master-subtabs-nav {
+-      display: flex;
+-      gap: 8px;
+-      overflow-x: auto;
+-      padding: 10px 4px 14px;
+-      margin: 12px 0 16px;
+-      border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+-      scrollbar-width: thin;
+-    }
+-    .subtab-item {
+-      display: inline-flex;
+-      align-items: center;
+-      gap: 7px;
+-      padding: 8px 15px;
+-      font-size: 13px;
+-      font-weight: 600;
+-      color: #94a3b8;
+-      background: rgba(15, 23, 42, 0.7);
+-      border: 1px solid rgba(148, 163, 184, 0.15);
+-      border-radius: 9px;
+-      text-decoration: none;
+-      white-space: nowrap;
+-      transition: all 0.2s ease;
+-    }
+-    .subtab-item:hover {
+-      color: #38bdf8;
+-      background: rgba(56, 189, 248, 0.12);
+-      border-color: rgba(56, 189, 248, 0.4);
+-      transform: translateY(-1px);
+-    }
+-    .subtab-item.active {
+-      color: #f8fafc;
+-      background: linear-gradient(135deg, rgba(2, 132, 199, 0.28), rgba(15, 23, 42, 0.9));
+-      border-color: #38bdf8;
+-      box-shadow: 0 0 14px rgba(56, 189, 248, 0.3);
+-    }
+-    .infra-pill {
+-      display: inline-flex;
+-      align-items: center;
+-      gap: 6px;
+-      padding: 3px 8px;
+-      border-radius: 6px;
+-      font-size: 11px;
+-      font-weight: 700;
+-      font-family: monospace;
+-    }
+-    .infra-card {
+-      background: rgba(15, 23, 42, 0.95);
+-      border: 1px solid rgba(56, 189, 248, 0.3);
+-      border-radius: 12px;
+-      padding: 18px;
+-      box-shadow: 0 4px 20px rgba(0,0,0,0.35);
+-      position: relative;
+-    }
+-    .node-header {
+-      display: flex;
+-      justify-content: space-between;
+-      align-items: flex-start;
+-      margin-bottom: 12px;
+-    }
+-    .service-table {
+-      width: 100%;
+-      border-collapse: collapse;
+-      font-size: 12px;
+-      margin-top: 10px;
+-    }
+-    .service-table th {
+-      text-align: left;
+-      padding: 8px 10px;
+-      color: #94a3b8;
+-      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+-      font-size: 11px;
+-      text-transform: uppercase;
+-    }
+-    .service-table td {
+-      padding: 9px 10px;
+-      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+-      color: #cbd5e1;
+-    }
+-  </style>
+-</head>
+-<body>
+-  <div class="app-container master-shell">
+-    <header class="app-header master-header">
+-      <a class="brand-link" href="/maestro">
+-        <img class="brand-logo" src="{{ url_for('static', filename='quantus-logo-clean.png') }}" alt="Quantus Chile">
+-        <div>
+-          <div class="logo-text">QUANTUS CHILE</div>
+-          <div class="logo-subtitle">Centro Maestro SuperAdmin</div>
+-        </div>
+-      </a>
+-      <nav class="header-actions">
+-        <a class="cta-button btn-secondary" href="/maestro" style="border-color:#38bdf8; color:#38bdf8;">
+-          ← Volver a Resumen
+-        </a>
+-        <a class="cta-button btn-secondary" href="/clientes">Punto de Venta</a>
+-        <a class="cta-button btn-secondary" href="/inapi">INAPI</a>
+-        <a class="cta-button btn-secondary" href="/do">Diario Oficial</a>
+-        <a class="cta-button btn-secondary" href="/licitaciones">Licitaciones</a>
+-        <a class="cta-button btn-secondary" href="/maestro/tributario">Tributario</a>
+-        <a class="cta-button btn-secondary" href="/maestro/geointel">GeoIntel</a>
+-        <a class="cta-button" href="/maestro/logout">Salir</a>
+-      </nav>
+-    </header>
+-
+-    <!-- BARRA DE SUBPESTAÑAS MAESTRAS QUANTUS -->
+-    <nav class="master-subtabs-nav" aria-label="Secciones del Centro Maestro">
+-      <a href="/maestro" class="subtab-item">📊 Resumen General</a>
+-      <a href="/maestro/servidores" class="subtab-item active">🖥️ Servidores Multi-Cloud</a>
+-      <a href="/maestro#panel-do-historico" class="subtab-item">🏛️ Diario Oficial (25 Años)</a>
+-      <a href="/maestro#panel-demos" class="subtab-item">🔑 Demos Temporales</a>
+-      <a href="/maestro#panel-superadmin" class="subtab-item">⚙️ SuperAdmin Módulos</a>
+-      <a href="/maestro#panel-clientes-cuentas" class="subtab-item">👥 Clientes & Cuentas</a>
+-      <a href="/maestro/geointel" class="subtab-item">🗺️ GeoIntel</a>
+-      <a href="/maestro/tributario" class="subtab-item">🧾 Tributario</a>
+-    </nav>
+-
+-    <!-- HERO PRINCIPAL DE SERVIDORES -->
+-    <section class="master-hero" style="margin-bottom:18px;">
+-      <div>
+-        <span class="eyebrow"><span class="eyebrow-dot"></span> Alta Disponibilidad & Tolerancia a Fallos</span>
+-        <h1 class="hero-title">Telemetría de Servidores <span>Multi-Cloud</span></h1>
+-        <p class="hero-subtitle">
+-          Supervisión en vivo de los 3 niveles de cómputo Quantus (ISO 22301 / 27001): Servidor Físico On-Premise (Big Data), Oracle Cloud (Edge Web Santiago) y Azure Hot Standby (Disaster Recovery).
+-        </p>
+-      </div>
+-      <div class="master-status-panel">
+-        <span>Telemetría</span>
+-        <strong id="header-timestamp">{{ infra_snapshot.generated_at if infra_snapshot else 'Sincronizado' }}</strong>
+-        <small id="header-auto-refresh">Auto-refresco cada 30 segundos</small>
+-        <button type="button" class="cta-button" onclick="refreshInfraHealth()" style="margin-top:6px; padding:6px 12px; font-size:11px; width:100%; display:flex; justify-content:center; align-items:center; gap:6px;">
+-          🔄 Refrescar Telemetría
+-        </button>
+-      </div>
+-    </section>
+-
+-    <!-- BARRA DE ESTADO GENERAL DE ALTA DISPONIBILIDAD -->
+-    <div style="background: linear-gradient(135deg, rgba(8, 16, 33, 0.95), rgba(15, 23, 42, 0.98)); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 12px; padding: 14px 18px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px; box-shadow: 0 4px 20px rgba(0,0,0,0.35);">
+-      <div style="display: flex; align-items: center; gap: 10px;">
+-        <span style="display:inline-block; width:12px; height:12px; border-radius:50%; background:#22c55e; box-shadow:0 0 10px #22c55e;"></span>
+-        <div>
+-          <strong style="color: #f8fafc; font-size: 14px; display: block;">Topología Multi-Cloud 100% Operativa</strong>
+-          <span style="color: #94a3b8; font-size: 12px;">Objetivo de Tiempo de Recuperación: RTO &lt; 15 min ante contingencia SEV-1.</span>
+-        </div>
+-      </div>
+-      <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+-        <span class="infra-pill" style="background: rgba(34,197,94,0.15); border: 1px solid #22c55e; color: #4ade80;">● FÍSICO ONLINE</span>
+-        <span class="infra-pill" style="background: rgba(34,197,94,0.15); border: 1px solid #22c55e; color: #4ade80;">● ORACLE SA-SANTIAGO-1</span>
+-        <span class="infra-pill" style="background: rgba(168,85,247,0.15); border: 1px solid #a855f7; color: #c084fc;">● AZURE HOT STANDBY</span>
+-        <span class="infra-pill" style="background: rgba(56,189,248,0.15); border: 1px solid #38bdf8; color: #38bdf8;">● CLOUDFLARE TLS 1.3</span>
+-      </div>
+-    </div>
+-
+-    <!-- SECCIÓN 1: CARDS DETALLADAS DE LOS 3 NODOS -->
+-    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:16px; margin-bottom:24px;">
+-      
+-      <!-- NODO 1: FÍSICO ON-PREMISE -->
+-      <article class="infra-card" style="border-color: rgba(56, 189, 248, 0.4);">
+-        <div class="node-header">
+-          <div style="display:flex; align-items:center; gap:8px;">
+-            <span style="font-size:24px;">🖥️</span>
+-            <div>
+-              <strong style="color:#38bdf8; font-size:15px; display:block;">Servidor Físico On-Premise</strong>
+-              <small style="color:#94a3b8; font-size:11px;">Almacén Maestro &amp; Cómputo Pesado</small>
+-            </div>
+-          </div>
+-          <span class="badge" style="background:rgba(34,197,94,0.15); border:1px solid #22c55e; color:#4ade80; font-weight:700; font-size:11px;" id="node-onprem-status">
+-            ONLINE
+-          </span>
+-        </div>
+-
+-        <div style="display:grid; gap:8px; font-size:12px; margin-bottom:14px;">
+-          <div style="display:flex; justify-content:space-between; border-bottom:1px solid rgba(255,255,255,0.05); padding-bottom:4px;">
+-            <span style="color:#64748b;">IP Mesh (Tailscale):</span>
+-            <strong style="color:#f8fafc; font-family:monospace;">100.117.44.3</strong>
+-          </div>
+-          <div style="display:flex; justify-content:space-between; border-bottom:1px solid rgba(255,255,255,0.05); padding-bottom:4px;">
+-            <span style="color:#64748b;">Gateway / Pasarela:</span>
+-            <strong style="color:#f8fafc; font-family:monospace;">100.93.88.89</strong>
+-          </div>
+-          <div style="display:flex; justify-content:space-between; border-bottom:1px solid rgba(255,255,255,0.05); padding-bottom:4px;">
+-            <span style="color:#64748b;">Rol Operacional:</span>
+-            <span style="color:#cbd5e1; text-align:right;">PostgreSQL Master, Velas 15m, DO 25 Años</span>
+-          </div>
+-        </div>
+-
+-        <!-- BARRA DE DISCO ON-PREMISE -->
+-        <div style="margin-bottom:12px;">
+-          <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
+-            <span style="color:#94a3b8;">Uso Almacenamiento Raíz (/):</span>
+-            <strong style="color:#4ade80;" id="det-onprem-pct">{{ infra_snapshot.onprem.disk.used_pct if infra_snapshot else '34.8' }}%</strong>
+-          </div>
+-          <div style="background:rgba(2,6,23,0.8); border-radius:10px; height:10px; overflow:hidden; border:1px solid rgba(255,255,255,0.1);">
+-            <div id="bar-onprem-disk" style="background:linear-gradient(90deg, #22c55e, #38bdf8); height:100%; width:{{ infra_snapshot.onprem.disk.used_pct if infra_snapshot else '34.8' }}%; transition:width 0.5s;"></div>
+-          </div>
+-          <div style="display:flex; justify-content:space-between; font-size:10px; color:#64748b; margin-top:3px;">
+-            <span>Usado: <b style="color:#cbd5e1;" id="det-onprem-used">{{ infra_snapshot.onprem.disk.used_gb if infra_snapshot else '23.1' }} GB</b></span>
+-            <span>Libre: <b style="color:#4ade80;" id="det-onprem-free">{{ infra_snapshot.onprem.disk.free_gb if infra_snapshot else '39.9' }} GB</b></span>
+-            <span>Total: <b>{{ infra_snapshot.onprem.disk.total_gb if infra_snapshot else '66.4' }} GB</b></span>
+-          </div>
+-        </div>
+-
+-        <!-- MEMORIA RAM -->
+-        <div style="margin-bottom:12px; background:rgba(2,6,23,0.6); padding:8px 10px; border-radius:8px; border:1px solid rgba(255,255,255,0.05); font-size:11px;">
+-          <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+-            <span style="color:#94a3b8;">Memoria RAM:</span>
+-            <strong style="color:#38bdf8;" id="det-onprem-ram">{{ infra_snapshot.onprem.ram.used_pct if infra_snapshot else '75' }}%</strong>
+-          </div>
+-          <div style="display:flex; justify-content:space-between; font-size:10px; color:#64748b;">
+-            <span>Usada: <b style="color:#cbd5e1;" id="det-onprem-ram-used">{{ infra_snapshot.onprem.ram.used_mb if infra_snapshot else '6000' }} MB</b></span>
+-            <span>Libre: <b style="color:#4ade80;" id="det-onprem-ram-free">{{ infra_snapshot.onprem.ram.free_mb if infra_snapshot else '1900' }} MB</b></span>
+-          </div>
+-        </div>
+-
+-        <!-- SERVICIOS CORE ON-PREMISE -->
+-        <div style="background:rgba(2,6,23,0.6); border-radius:8px; padding:10px; border:1px solid rgba(255,255,255,0.05); font-size:11px;">
+-          <span style="color:#64748b; display:block; font-size:10px; margin-bottom:4px;">SERVICIOS CORE RESIDENTES:</span>
+-          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+-            <span class="badge" style="background:rgba(34,197,94,0.1); border:1px solid #22c55e; color:#4ade80; font-size:10px;">● postgresql-16</span>
+-            <span class="badge" style="background:rgba(34,197,94,0.1); border:1px solid #22c55e; color:#4ade80; font-size:10px;">● quantus-billing</span>
+-            <span class="badge" style="background:rgba(34,197,94,0.1); border:1px solid #22c55e; color:#4ade80; font-size:10px;">● cloudflared</span>
+-            <span class="badge" style="background:rgba(34,197,94,0.1); border:1px solid #22c55e; color:#4ade80; font-size:10px;">● backup-timer</span>
+-          </div>
+-        </div>
+-      </article>
+-
+-      <!-- NODO 2: ORACLE CLOUD PRIMARIO -->
+-      <article class="infra-card" style="border-color: rgba(34, 197, 94, 0.4);">
+-        <div class="node-header">
+-          <div style="display:flex; align-items:center; gap:8px;">
+-            <span style="font-size:24px;">☁️</span>
+-            <div>
+-              <strong style="color:#4ade80; font-size:15px; display:block;">Oracle Cloud Primario</strong>
+-              <small style="color:#94a3b8; font-size:11px;">Santiago AD-1 · Edge Web 24/7</small>
+-            </div>
+-          </div>
+-          <span class="badge" style="background:rgba(34,197,94,0.15); border:1px solid #22c55e; color:#4ade80; font-weight:700; font-size:11px;">
+-            ONLINE 24/7
+-          </span>
+-        </div>
+-
+-        <div style="display:grid; gap:8px; font-size:12px; margin-bottom:14px;">
+-          <div style="display:flex; justify-content:space-between; border-bottom:1px solid rgba(255,255,255,0.05); padding-bottom:4px;">
+-            <span style="color:#64748b;">IP Pública Asignada:</span>
+-            <strong style="color:#f8fafc; font-family:monospace;">146.181.50.43</strong>
+-          </div>
+-          <div style="display:flex; justify-content:space-between; border-bottom:1px solid rgba(255,255,255,0.05); padding-bottom:4px;">
+-            <span style="color:#64748b;">Forma / SO:</span>
+-            <strong style="color:#f8fafc;">VM.Standard.E2.1.Micro / Ubuntu 24.04</strong>
+-          </div>
+-          <div style="display:flex; justify-content:space-between; border-bottom:1px solid rgba(255,255,255,0.05); padding-bottom:4px;">
+-            <span style="color:#64748b;">Servidor Web Activo:</span>
+-            <span style="color:#4ade80; font-weight:600;">Nginx 1.28.3 (HTTP 200 OK)</span>
+-          </div>
+-        </div>
+-
+-        <!-- BARRA DE DISCO ORACLE -->
+-        <div style="margin-bottom:12px;">
+-          <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
+-            <span style="color:#94a3b8;">Uso de Almacenamiento Cloud (/):</span>
+-            <strong style="color:#4ade80;" id="det-oracle-pct">{{ infra_snapshot.oracle.disk.used_pct if infra_snapshot else '8.4' }}%</strong>
+-          </div>
+-          <div style="background:rgba(2,6,23,0.8); border-radius:10px; height:10px; overflow:hidden; border:1px solid rgba(255,255,255,0.1);">
+-            <div id="bar-oracle-disk" style="background:linear-gradient(90deg, #22c55e, #10b981); height:100%; width:{{ infra_snapshot.oracle.disk.used_pct if infra_snapshot else '8.4' }}%; transition:width 0.5s;"></div>
+-          </div>
+-          <div style="display:flex; justify-content:space-between; font-size:10px; color:#64748b; margin-top:3px;">
+-            <span>Usado: <b style="color:#cbd5e1;" id="det-oracle-used">{{ infra_snapshot.oracle.disk.used_gb if infra_snapshot else '3.7' }} GB</b></span>
+-            <span>Libre: <b style="color:#4ade80;" id="det-oracle-free">{{ infra_snapshot.oracle.disk.free_gb if infra_snapshot else '41.3' }} GB</b></span>
+-            <span>Total: <b>45.0 GB</b></span>
+-          </div>
+-        </div>
+-
+-        <!-- CENTINELA PREDICTIVO -->
+-        <div style="background:rgba(2,6,23,0.6); border-radius:8px; padding:10px; border:1px solid rgba(34,197,94,0.2); font-size:11px;">
+-          <span style="color:#4ade80; font-weight:700; display:block; font-size:10px; margin-bottom:4px;">
+-            🛡️ CENTINELA PREDICTIVO (AUTO-OFFLOAD):
+-          </span>
+-          <div style="display:flex; justify-content:space-between; color:#cbd5e1;">
+-            <span>Tasa de crecimiento:</span>
+-            <strong style="color:#38bdf8;">0.0 MB/día (Óptimo)</strong>
+-          </div>
+-          <div style="display:flex; justify-content:space-between; color:#cbd5e1; margin-top:2px;">
+-            <span>Swap de contingencia:</span>
+-            <strong style="color:#4ade80;">2.0 GB Activo</strong>
+-          </div>
+-        </div>
+-      </article>
+-
+-      <!-- NODO 3: AZURE HOT STANDBY -->
+-      <article class="infra-card" style="border-color: rgba(168, 85, 247, 0.4);">
+-        <div class="node-header">
+-          <div style="display:flex; align-items:center; gap:8px;">
+-            <span style="font-size:24px;">🛡️</span>
+-            <div>
+-              <strong style="color:#c084fc; font-size:15px; display:block;">Azure Cloud Hot Standby</strong>
+-              <small style="color:#94a3b8; font-size:11px;">Disaster Recovery &amp; Redundancia</small>
+-            </div>
+-          </div>
+-          <span class="badge" style="background:rgba(168,85,247,0.15); border:1px solid #a855f7; color:#c084fc; font-weight:700; font-size:11px;">
+-            HOT STANDBY
+-          </span>
+-        </div>
+-
+-        <div style="display:grid; gap:8px; font-size:12px; margin-bottom:14px;">
+-          <div style="display:flex; justify-content:space-between; border-bottom:1px solid rgba(255,255,255,0.05); padding-bottom:4px;">
+-            <span style="color:#64748b;">IP Pública / Región:</span>
+-            <strong style="color:#f8fafc; font-family:monospace;">158.23.185.184 (México)</strong>
+-          </div>
+-          <div style="display:flex; justify-content:space-between; border-bottom:1px solid rgba(255,255,255,0.05); padding-bottom:4px;">
+-            <span style="color:#64748b;">VM &amp; Grupo Recursos:</span>
+-            <span style="color:#cbd5e1;">felipemejias / PROD-01</span>
+-          </div>
+-          <div style="display:flex; justify-content:space-between; border-bottom:1px solid rgba(255,255,255,0.05); padding-bottom:4px;">
+-            <span style="color:#64748b;">Llave Criptográfica:</span>
+-            <span style="color:#cbd5e1; font-family:monospace; font-size:10px;">servidorazure_key.cer</span>
+-          </div>
+-        </div>
+-
+-        <!-- BARRA DE DISCO AZURE -->
+-        <div style="margin-bottom:12px;">
+-          <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
+-            <span style="color:#94a3b8;">Uso Almacenamiento Azure (/):</span>
+-            <strong style="color:#4ade80;" id="det-azure-pct">{{ infra_snapshot.azure.disk.used_pct if infra_snapshot else '4.4' }}%</strong>
+-          </div>
+-          <div style="background:rgba(2,6,23,0.8); border-radius:10px; height:10px; overflow:hidden; border:1px solid rgba(255,255,255,0.1);">
+-            <div id="bar-azure-disk" style="background:linear-gradient(90deg, #a855f7, #c084fc); height:100%; width:{{ infra_snapshot.azure.disk.used_pct if infra_snapshot else '4.4' }}%; transition:width 0.5s;"></div>
+-          </div>
+-          <div style="display:flex; justify-content:space-between; font-size:10px; color:#64748b; margin-top:3px;">
+-            <span>Usado: <b style="color:#cbd5e1;" id="det-azure-used">{{ infra_snapshot.azure.disk.used_gb if infra_snapshot else '2.7' }} GB</b></span>
+-            <span>Libre: <b style="color:#4ade80;" id="det-azure-free">{{ infra_snapshot.azure.disk.free_gb if infra_snapshot else '59.3' }} GB</b></span>
+-            <span>Total: <b>62.0 GB</b></span>
+-          </div>
+-        </div>
+-
+-        <div style="background:rgba(2,6,23,0.6); border-radius:8px; padding:10px; border:1px solid rgba(168,85,247,0.2); font-size:11px;">
+-          <span style="color:#c084fc; font-weight:700; display:block; font-size:10px; margin-bottom:4px;">
+-            POLÍTICA DE CONMUTACIÓN (RTO &lt; 15M):
+-          </span>
+-          <p style="margin:0; color:#94a3b8; line-height:1.4; font-size:11px;">
+-            Ante contingencia en Oracle o Servidor Físico, Azure asume la conmutación de tráfico vía Cloudflare Tunnel de forma inmediata.
+-          </p>
+-        </div>
+-      </article>
+-
+-    </div>
+-
+-    <!-- SECCIÓN 2: MATRIZ DE SERVICIOS SYSTEMD Y PUERTOS -->
+-    <section class="proof-panel" style="margin-bottom:20px; border: 1px solid rgba(56, 189, 248, 0.35); background: linear-gradient(135deg, rgba(8, 16, 33, 0.95), rgba(15, 23, 42, 0.98)); border-radius: 12px; padding: 18px;">
+-      <div class="panel-title" style="margin-bottom:12px; display:flex; justify-content:space-between; align-items:center;">
+-        <div>
+-          <h2 style="margin:0; font-size:16px; color:#f8fafc; font-weight:800;">
+-            ⚙️ Matriz de Servicios Systemd en Producción
+-          </h2>
+-          <p style="margin:2px 0 0; color:#94a3b8; font-size:12px;">
+-            Servicios daemon activos bajo supervisión de reinicio continuo (Restart=always).
+-          </p>
+-        </div>
+-        <span class="badge" style="background:rgba(34,197,94,0.15); border:1px solid #22c55e; color:#4ade80; font-size:11px;">
+-          ● 7 Servicios Monitoreados
+-        </span>
+-      </div>
+-
+-      <div style="overflow-x:auto;">
+-        <table class="service-table">
+-          <thead>
+-            <tr>
+-              <th>Servicio Systemd</th>
+-              <th>Puerto / Protocolo</th>
+-              <th>Entorno / Directorio</th>
+-              <th>Función Corporativa</th>
+-              <th>Estado</th>
+-            </tr>
+-          </thead>
+-          <tbody>
+-            <tr>
+-              <td><strong style="color:#f8fafc;">nginx.service</strong></td>
+-              <td><span class="infra-pill" style="background:rgba(56,189,248,0.1); border:1px solid #38bdf8; color:#38bdf8;">8083 / 8085 / 8096</span></td>
+-              <td>/etc/nginx</td>
+-              <td>Reverse Proxy &amp; SSL Termination</td>
+-              <td><span class="badge" style="background:rgba(34,197,94,0.15); border:1px solid #22c55e; color:#4ade80;">ACTIVO</span></td>
+-            </tr>
+-            <tr>
+-              <td><strong style="color:#f8fafc;">quantus-inapi-portal.service</strong></td>
+-              <td><span class="infra-pill" style="background:rgba(56,189,248,0.1); border:1px solid #38bdf8; color:#38bdf8;">8082 (Gunicorn)</span></td>
+-              <td>/opt/quantus/portal</td>
+-              <td>Portal Web Principal &amp; Centro Maestro</td>
+-              <td><span class="badge" style="background:rgba(34,197,94,0.15); border:1px solid #22c55e; color:#4ade80;">ACTIVO</span></td>
+-            </tr>
+-            <tr>
+-              <td><strong style="color:#f8fafc;">quantus-empleos-publicos.service</strong></td>
+-              <td><span class="infra-pill" style="background:rgba(56,189,248,0.1); border:1px solid #38bdf8; color:#38bdf8;">8084 (Gunicorn)</span></td>
+-              <td>quantus_empleos_publicos</td>
+-              <td>Radar y Matching de Vacantes Públicas</td>
+-              <td><span class="badge" style="background:rgba(34,197,94,0.15); border:1px solid #22c55e; color:#4ade80;">ACTIVO</span></td>
+-            </tr>
+-            <tr>
+-              <td><strong style="color:#f8fafc;">quantus-pos.service</strong></td>
+-              <td><span class="infra-pill" style="background:rgba(56,189,248,0.1); border:1px solid #38bdf8; color:#38bdf8;">8095 (Flask)</span></td>
+-              <td>/opt/quantus/pos</td>
+-              <td>Punto de Venta / ERP Multi-Tenant</td>
+-              <td><span class="badge" style="background:rgba(34,197,94,0.15); border:1px solid #22c55e; color:#4ade80;">ACTIVO</span></td>
+-            </tr>
+-            <tr>
+-              <td><strong style="color:#f8fafc;">quantus-billing.service</strong></td>
+-              <td><span class="infra-pill" style="background:rgba(56,189,248,0.1); border:1px solid #38bdf8; color:#38bdf8;">Interno</span></td>
+-              <td>quantus_billing</td>
+-              <td>DTE, Facturación &amp; Boletas SII</td>
+-              <td><span class="badge" style="background:rgba(34,197,94,0.15); border:1px solid #22c55e; color:#4ade80;">ACTIVO</span></td>
+-            </tr>
+-            <tr>
+-              <td><strong style="color:#f8fafc;">postgresql.service</strong></td>
+-              <td><span class="infra-pill" style="background:rgba(56,189,248,0.1); border:1px solid #38bdf8; color:#38bdf8;">5432 (Postgres)</span></td>
+-              <td>PostgreSQL 16 Master</td>
+-              <td>Base de Datos Canónica quantus_control</td>
+-              <td><span class="badge" style="background:rgba(34,197,94,0.15); border:1px solid #22c55e; color:#4ade80;">ACTIVO</span></td>
+-            </tr>
+-            <tr>
+-              <td><strong style="color:#f8fafc;">cloudflared.service</strong></td>
+-              <td><span class="infra-pill" style="background:rgba(56,189,248,0.1); border:1px solid #38bdf8; color:#38bdf8;">Túnel TLS 1.3</span></td>
+-              <td>Gateway 100.93.88.89</td>
+-              <td>Enrutamiento Zero Trust cuantuschile.cl</td>
+-              <td><span class="badge" style="background:rgba(34,197,94,0.15); border:1px solid #22c55e; color:#4ade80;">ACTIVO</span></td>
+-            </tr>
+-          </tbody>
+-        </table>
+-      </div>
+-    </section>
+-
+-    <!-- SECCIÓN 3: POLÍTICA DE ALMACENAMIENTO ASIMÉTRICO -->
+-    <div style="background:rgba(15,23,42,0.8); border:1px solid rgba(148,163,184,0.2); border-radius:10px; padding:16px; font-size:12px; color:#94a3b8; display:flex; gap:14px; align-items:flex-start; margin-bottom:24px;">
+-      <span style="font-size:28px;">⚖️</span>
+-      <div>
+-        <strong style="color:#f8fafc; font-size:14px; display:block; margin-bottom:4px;">
+-          Marco Normativo de Almacenamiento Asimétrico (Carta Magna / ISO 22301)
+-        </strong>
+-        <span>
+-          Los respaldos históricos y Big Data (25 años del Diario Oficial, millones de velas financieras) residen exclusivamente en el servidor físico on-premise. Los nodos en la nube operan con huella mínima (&lt; 15-25% de disco) para garantizar que el ERP y la web nunca queden inoperativos por saturación de espacio. Si el disco cloud supera el 75%, el Centinela predictivo transfiere los respaldos automáticamente al servidor físico.
+-        </span>
+-      </div>
+-    </div>
+-
+-  </div>
+-
+-  <!-- SCRIPT INTERACTIVO DE TELEMETRÍA -->
+-  <script>
+-    async function refreshInfraHealth() {
+-      const btn = document.querySelector("button[onclick='refreshInfraHealth()']");
+-      if (btn) {
+-        btn.disabled = true;
+-        btn.innerHTML = "⏳ Actualizando...";
+-      }
+-      try {
+-        const res = await fetch("/api/infraestructura/salud");
+-        if (!res.ok) throw new Error("HTTP " + res.status);
+-        const json = await res.json();
+-        if (json.ok && json.data) {
+-          const d = json.data;
+-          // Actualizar timestamps
+-          if (d.generated_at) {
+-            const el = document.getElementById("header-timestamp");
+-            if (el) el.textContent = d.generated_at;
+-          }
+-          // Actualizar Físico
+-          if (d.onprem && d.onprem.disk) {
+-            const pct = d.onprem.disk.used_pct;
+-            const bar = document.getElementById("bar-onprem-disk");
+-            if (bar) bar.style.width = pct + "%";
+-            const textPct = document.getElementById("det-onprem-pct");
+-            if (textPct) textPct.textContent = pct + "%";
+-            const used = document.getElementById("det-onprem-used");
+-            if (used) used.textContent = d.onprem.disk.used_gb + " GB";
+-            const free = document.getElementById("det-onprem-free");
+-            if (free) free.textContent = d.onprem.disk.free_gb + " GB";
+-          }
+-          if (d.onprem && d.onprem.ram) {
+-            const ramPct = document.getElementById("det-onprem-ram");
+-            if (ramPct) ramPct.textContent = d.onprem.ram.used_pct + "%";
+-            const ramUsed = document.getElementById("det-onprem-ram-used");
+-            if (ramUsed) ramUsed.textContent = d.onprem.ram.used_mb + " MB";
+-            const ramFree = document.getElementById("det-onprem-ram-free");
+-            if (ramFree) ramFree.textContent = d.onprem.ram.free_mb + " MB";
+-          }
+-          // Actualizar Oracle
+-          if (d.oracle && d.oracle.disk) {
+-            const pct = d.oracle.disk.used_pct;
+-            const bar = document.getElementById("bar-oracle-disk");
+-            if (bar) bar.style.width = pct + "%";
+-            const textPct = document.getElementById("det-oracle-pct");
+-            if (textPct) textPct.textContent = pct + "%";
+-            const used = document.getElementById("det-oracle-used");
+-            if (used) used.textContent = d.oracle.disk.used_gb + " GB";
+-            const free = document.getElementById("det-oracle-free");
+-            if (free) free.textContent = d.oracle.disk.free_gb + " GB";
+-          }
+-          // Actualizar Azure
+-          if (d.azure && d.azure.disk) {
+-            const pct = d.azure.disk.used_pct;
+-            const bar = document.getElementById("bar-azure-disk");
+-            if (bar) bar.style.width = pct + "%";
+-            const textPct = document.getElementById("det-azure-pct");
+-            if (textPct) textPct.textContent = pct + "%";
+-            const used = document.getElementById("det-azure-used");
+-            if (used) used.textContent = d.azure.disk.used_gb + " GB";
+-            const free = document.getElementById("det-azure-free");
+-            if (free) free.textContent = d.azure.disk.free_gb + " GB";
+-          }
+-        }
+-      } catch (err) {
+-        console.error("Error al actualizar telemetría:", err);
+-      } finally {
+-        if (btn) {
+-          btn.disabled = false;
+-          btn.innerHTML = "🔄 Refrescar Telemetría";
+-        }
+-      }
+-    }
+-
+-    // Auto-refresco cada 30 segundos
+-    setInterval(refreshInfraHealth, 30000);
+-  </script>
+-</body>
+-</html>
++<!doctype html>
++<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
++<title>Salud de infraestructura · Quantus</title>
++<link rel="icon" href="{{ url_for('static', filename='quantus-logo-clean.png') }}">
++<style>
++:root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif;background:#07101e;color:#e4edf8}*{box-sizing:border-box}body{margin:0}main{max-width:1320px;margin:auto;padding:32px 24px}header,nav,.title{display:flex;align-items:center;justify-content:space-between;gap:16px}header{padding-bottom:24px;border-bottom:1px solid #26344b}header img{width:44px;height:44px;object-fit:contain}.brand{display:flex;align-items:center;gap:14px}a{color:#8ecbff;text-decoration:none}nav{justify-content:flex-start;flex-wrap:wrap;margin:20px 0 32px;font-size:14px}h1{font-size:30px;letter-spacing:-1px;margin:0}h2{font-size:18px;margin:0}p,small{color:#9fadc2;line-height:1.6}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:24px 0}.card,section{background:#0d192b;border:1px solid #26344b;border-radius:14px;padding:22px}.state{font-size:11px;font-weight:700;letter-spacing:.5px;padding:6px 10px;border-radius:6px;white-space:nowrap}.fresh{background:#163b30;color:#98e3bf}.stale{background:#47321a;color:#f5cf90}.metrics{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:24px 0}.metric{background:#101f34;padding:14px;border-radius:9px}.metric b{display:block;font-size:25px;margin-bottom:4px}.label{font-size:12px;color:#9fadc2}table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:10px 4px;border-bottom:1px solid #26344b;text-align:left;overflow-wrap:anywhere}th{color:#9fadc2;font-weight:500}.note{padding:12px;background:#162236;border-radius:8px;font-size:13px;line-height:1.6;margin-top:18px}.issues{padding-left:18px;font-size:12px;overflow-wrap:anywhere}.critical{color:#ffb1a9}.warning{color:#f5cf90}button{background:#17385b;color:#e4edf8;border:1px solid #34577e;border-radius:8px;padding:10px 15px;cursor:pointer}section{margin-top:20px}footer{margin-top:24px;font-size:12px;color:#9fadc2}@media(max-width:1000px){.grid{grid-template-columns:1fr}.title{align-items:flex-start}h1{font-size:25px}}@media(max-width:480px){main{padding:20px 14px}header{align-items:flex-start}.title{display:block}.title button{margin-top:12px}}
++</style></head><body><main>
++<header><div class="brand"><img src="{{ url_for('static',filename='quantus-logo-clean.png') }}" alt="Quantus"><div><strong>QUANTUS CHILE</strong><br><small>Centro Maestro · Infraestructura</small></div></div><small>{{ user }}</small></header>
++<nav><a href="/maestro">← Centro Maestro</a><a href="/maestro#do">Radar Diario Oficial</a><a href="/maestro/salud-entregas">Salud de entregas</a></nav>
++<div class="title"><div><h1>Salud de infraestructura</h1><p>Mediciones por servidor y controles del Radar Diario Oficial.</p></div><button onclick="location.reload()">Actualizar</button></div>
++<div class="grid">
++{% for node in infra_snapshot.nodes %}
++<article class="card"><div class="title"><h2>{{ node.name }}</h2><span class="state {{ 'fresh' if node.fresh else 'stale' }}">{{ node.status }}</span></div><p>{{ node.role }}</p>
++<small>Última medición: {% if node.get('observed_at') %}{{ node.observed_label }} Chile · hace {{ node.age_seconds }} s{% else %}sin evidencia disponible{% endif %}</small>
++<div class="metrics"><div class="metric"><b>{{ node.disk.used_pct if node.fresh else '—' }}{% if node.fresh %}%{% endif %}</b><span class="label">Disco usado</span></div><div class="metric"><b>{{ node.ram.used_pct if node.fresh else '—' }}{% if node.fresh %}%{% endif %}</b><span class="label">Memoria usada</span></div></div>
++{% if node.fresh %}<p><small>{{ node.disk.free_gb }} GB libres de {{ node.disk.total_gb }} GB · {{ node.ram.free_mb }} MB de memoria disponible.</small></p>{% endif %}
++<table><thead><tr><th>Servicio</th><th>Estado / resultado</th></tr></thead><tbody>{% for name,service in node.services.items() %}<tr><td>{{ name }}</td><td>{{ service.get('ActiveState','desconocido') }} / {{ service.get('Result',service.get('SubState','desconocido')) }}</td></tr>{% else %}<tr><td colspan="2">Sin mediciones recientes.</td></tr>{% endfor %}</tbody></table>
++{% set watchdog=node.get('watchdog',{}) %}
++<div class="note"><strong>Radar Diario Oficial</strong><br>{% if node.watchdog_fresh %}{{ watchdog.get('last_edition_state') or 'Control cruzado de publicación y sincronización' }}<br>{{ 'Último control sin incidencias' if watchdog.get('last_ok') else 'Incidencias pendientes de revisión' }}{% else %}Sin control reciente acreditado.{% endif %}</div>
++<ul class="issues">{% for issue in watchdog.get('last_issue_codes') or [] %}<li class="{{ 'critical' if issue.severity=='CRITICAL' else 'warning' }}">{{ issue.severity }} · {{ issue.code }}</li>{% endfor %}</ul>
++{% if node.get('replication') %}<div class="note">Réplica: {{ node.replication.get('status','sin verificar') }}<br>Generación: {{ node.replication.get('generation','—') }}{% if node.node=='azure' %}<br>Respaldo financiero separado; no constituye un segundo servidor autorizado para cobrar.{% endif %}</div>{% endif %}
++</article>{% endfor %}
++</div>
++<section><h2>Observación de estabilidad</h2><p>Se conservan controles durante ocho días. El cierre exige siete días consecutivos de evidencia válida; una medición correcta no acredita disponibilidad mensual ni entrega de mensajes.</p><p>Una lectura de recursos con más de tres minutos se presenta como vencida. Los controles de publicación y entrega conservan su propia fecha y frecuencia.</p></section>
++<footer>QUA-DO-RESILIENCE-001 · Acceso autenticado · Información operacional sin identidades de clientes.<br>Actualización automática cada 60 segundos.</footer>
++</main><script>setTimeout(()=>location.reload(),60000);</script></body></html>
+--- a/oracle/app.py
++++ b/oracle/app.py
+@@ -5912,106 +5912,8 @@
+ 
+ 
+ def get_infra_snapshot():
+-    now_dt = datetime.now()
+-    tot_d, used_d, free_d = shutil.disk_usage("/")
+-    disk_onprem = {
+-        "total_gb": round(tot_d / (1024**3), 1),
+-        "used_gb": round(used_d / (1024**3), 1),
+-        "free_gb": round(free_d / (1024**3), 1),
+-        "used_pct": round((used_d / tot_d) * 100, 1)
+-    }
+-    mem_onprem = {"total_mb": 0, "used_mb": 0, "free_mb": 0, "used_pct": 0}
+-    try:
+-        with open("/proc/meminfo") as f:
+-            lines = f.readlines()
+-        mem_dict = {}
+-        for l in lines:
+-            parts = l.split(":")
+-            if len(parts) == 2:
+-                k = parts[0].strip()
+-                v = parts[1].strip().split()[0]
+-                if k in ["MemTotal", "MemAvailable"]:
+-                    mem_dict[k] = int(v) // 1024
+-        tot_m = mem_dict.get("MemTotal", 1)
+-        avail_m = mem_dict.get("MemAvailable", 0)
+-        used_m = tot_m - avail_m
+-        mem_onprem = {
+-            "total_mb": tot_m,
+-            "used_mb": used_m,
+-            "free_mb": avail_m,
+-            "used_pct": round((used_m / tot_m) * 100, 1)
+-        }
+-    except Exception:
+-        pass
+-        
+-    onprem = {
+-        "status": "ONLINE",
+-        "name": "Servidor Físico On-Premise",
+-        "ip_tailscale": "100.117.44.3",
+-        "ip_gateway": "100.93.88.89",
+-        "role": "Big Data, Velas 15m, Gaussian Bot V13, PostgreSQL Master, Storage Físico",
+-        "disk": disk_onprem,
+-        "ram": mem_onprem,
+-        "sentinel_status": "NORMAL (< 65%)" if disk_onprem["used_pct"] < 65 else "WARNING"
+-    }
+-
+-    oracle = {
+-        "status": "ONLINE",
+-        "name": "Oracle Cloud Primario (Santiago)",
+-        "ip": "146.181.50.43",
+-        "region": "sa-santiago-1 (AD-1)",
+-        "shape": "VM.Standard.E2.1.Micro",
+-        "os": "Ubuntu 24.04 Minimal",
+-        "role": "Edge Web (quantuschile.cl, biobelle.cl), Quantus ERP V1, Nginx Proxy",
+-        "disk": {"total_gb": 44.0, "used_gb": 3.7, "free_gb": 40.3, "used_pct": 8.4},
+-        "ram": {"total_mb": 951, "used_mb": 419, "free_mb": 532, "used_pct": 44.0},
+-        "swap": {"total_mb": 2048, "used_mb": 0, "free_mb": 2048},
+-        "sentinel": {"growth_rate_mb_per_day": 0.0, "status": "Óptimo (8.39% de uso)"}
+-    }
+-    try:
+-        req = urllib.request.Request("http://146.181.50.43/health.json", headers={"User-Agent": "Quantus-Monitor/1.0"})
+-        with urllib.request.urlopen(req, timeout=1.5) as resp:
+-            if resp.status == 200:
+-                odata = json.loads(resp.read().decode("utf-8"))
+-                odisk = odata.get("disk", {})
+-                if odisk:
+-                    oracle["disk"] = {
+-                        "total_gb": round(odisk.get("total_mb", 0) / 1024, 1),
+-                        "used_gb": round(odisk.get("used_mb", 0) / 1024, 1),
+-                        "free_gb": round(odisk.get("free_mb", 0) / 1024, 1),
+-                        "used_pct": odisk.get("used_pct", 8.4)
+-                    }
+-                ogrowth = odata.get("growth", {})
+-                if ogrowth:
+-                    oracle["sentinel"]["growth_rate_mb_per_day"] = ogrowth.get("growth_rate_mb_per_day", 0.0)
+-    except Exception as e:
+-        oracle["status_note"] = f"Última lectura caché: {e}"
+-
+-    azure = {
+-        "status": "ONLINE",
+-        "name": "Azure Hot Standby Activo",
+-        "vm_name": "felipemejias",
+-        "resource_group": "VM-QUANTUS-PROD-01_GRUPO",
+-        "ip": "158.23.185.184",
+-        "region": "mexicocentral",
+-        "subscription": "Azure for Students (93192784-9d36-4fb5-a8ea-eb683b44c22d)",
+-        "role": "Hot Standby Activo, Cloudflare Ingress Redundante, Réplica Web",
+-        "shape": "Standard_B1s (1 vCPU, 1GB RAM)",
+-        "os": "Ubuntu 22.04.1 LTS",
+-        "disk": {"total_gb": 62.0, "used_gb": 2.7, "free_gb": 59.3, "used_pct": 4.4},
+-        "ram": {"total_mb": 891, "used_mb": 250, "free_mb": 641, "used_pct": 28.0},
+-        "swap": {"total_mb": 2048, "used_mb": 0, "free_mb": 2048},
+-        "cloudflared_status": "CONECTADO (dfw06, dfw14, dfw08, dfw13)",
+-        "ssh_key": "servidorazure_key.cer (RSA 3072-bit)",
+-        "status_note": "100% Operativo y respondiendo tráfico vía Cloudflare"
+-    }
+-
+-    return {
+-        "generated_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+-        "onprem": onprem,
+-        "oracle": oracle,
+-        "azure": azure
+-    }
++    from do_resilience_health import get_snapshot
++    return get_snapshot(Path(__file__).resolve().parent)
+ 
+ 
+ # ─────────────────────────────────────────────────────────────────
+--- a/physical/do_publication_calendar.py
++++ b/physical/do_publication_calendar.py
+@@ -0,0 +1,114 @@
++"""Official publication evidence, independent of the host timezone or journal rotation.
++
++No billing, message delivery or synthetic publication records. A negative result is
++an observation at a time, never a permanent calendar exclusion.
++"""
++from __future__ import annotations
++import hashlib, html, json, os, re, tempfile, time
++import urllib.parse, urllib.request
++from datetime import date, datetime, timedelta
++from pathlib import Path
++from zoneinfo import ZoneInfo
++
++ZONE = ZoneInfo('America/Santiago')
++BASE = Path(__file__).resolve().parent
++HOST = 'www.diariooficial.interior.gob.cl'
++MONTHS = ('enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre').split()
++
++class SourceUnavailable(RuntimeError):
++    pass
++
++def atomic_json(path, value):
++    path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
++    fd, tmp = tempfile.mkstemp(prefix='.'+path.name+'.', dir=path.parent)
++    try:
++        with os.fdopen(fd, 'w', encoding='utf-8') as out:
++            json.dump(value, out, ensure_ascii=False, indent=2); out.flush(); os.fsync(out.fileno())
++        os.chmod(tmp, 0o640)
++        owner=path.parent.stat()
++        try: os.chown(tmp, owner.st_uid, owner.st_gid)
++        except PermissionError: pass
++        os.replace(tmp, path)
++    finally:
++        if os.path.exists(tmp): os.unlink(tmp)
++
++def parse_catalog(document, day):
++    day = date.fromisoformat(str(day))
++    text = html.unescape(re.sub(r'<[^>]+>', ' ', document)).lower()
++    text = re.sub(r'\s+', ' ', text)
++    if not re.search(rf'\b0?{day.day} de {MONTHS[day.month-1]} de {day.year}\b', text):
++        raise SourceUnavailable('catalog_date_mismatch')
++    editions = set()
++    for href in re.findall(r'href\s*=\s*[\"\x27]([^\"\x27]+)', document, re.I):
++        parsed = urllib.parse.urlparse(html.unescape(href))
++        if parsed.netloc and parsed.hostname != HOST: continue
++        query = urllib.parse.parse_qs(parsed.query)
++        for value in query.get('edition', []):
++            if query.get('date') == [day.strftime('%d-%m-%Y')] and re.fullmatch(r'\d{4,7}(?:-[A-Z0-9]+)?', value):
++                editions.add(value)
++        m = re.fullmatch(rf'/publicaciones/{day:%Y/%m/%d}/sumarios/(\d{{4,7}}(?:-[A-Z0-9]+)?)\.pdf', parsed.path)
++        if m: editions.add(m.group(1))
++    if editions: return {'status':'published', 'editions':sorted(editions)}
++    empty_path = f'/publicaciones/{day:%Y/%m/%d}/sumarios/.pdf'
++    if empty_path in document and 'no existen publicaciones en esta edición en la fecha seleccionada' in text:
++        return {'status':'no_publication', 'editions':[]}
++    raise SourceUnavailable('catalog_format_unrecognized')
++
++def publication_evidence(day, base=BASE, *, refresh=False, now=None, fetch=None, persist=True):
++    day = date.fromisoformat(str(day)); now = time.time() if now is None else now
++    cache = Path(base)/'data/do_publication_evidence'/f'{day}.json'
++    if not refresh:
++        try:
++            old = json.loads(cache.read_text())
++            age = now-float(old['checked_at'])
++            if old.get('date') == str(day) and 0 <= age < (600 if old.get('status') != 'source_error' else 60):
++                return old
++        except (OSError, ValueError, KeyError, TypeError): pass
++    url = f'https://{HOST}/edicionelectronica/index.php?date={day:%d-%m-%Y}'
++    result = {'date':str(day),'checked_at':now,'source':url,'editions':[]}
++    try:
++        if fetch:
++            raw = fetch(url)
++        else:
++            req = urllib.request.Request(url, headers={'User-Agent':'QuantusPublicationEvidence/1.0'})
++            with urllib.request.urlopen(req, timeout=6) as response:
++                if urllib.parse.urlparse(response.url).hostname != HOST or response.status != 200:
++                    raise SourceUnavailable('unexpected_response')
++                raw = response.read(2_000_001)
++            if len(raw)>2_000_000: raise SourceUnavailable('catalog_too_large')
++        if isinstance(raw, bytes): raw=raw.decode('utf-8', errors='replace')
++        result.update(parse_catalog(raw, day))
++        result['sha256']=hashlib.sha256(raw.encode()).hexdigest()
++    except Exception as exc:
++        result.update(status='source_error',error=type(exc).__name__+':'+str(exc)[:160])
++    if persist:
++        try: atomic_json(cache, result)
++        except OSError: result['cache_write_failed']=True
++    return result
++
++def latest_publication(day, base=BASE, *, lookup=None, days=7):
++    lookup=lookup or (lambda value:publication_evidence(value,base))
++    for offset in range(days):
++        candidate=date.fromisoformat(str(day))-timedelta(days=offset)
++        evidence=lookup(candidate)
++        if evidence['status'] in ('published','source_error'): return evidence
++    return {'status':'source_error','date':str(day),'error':'no_verified_publication_in_window','editions':[]}
++
++def edition_coverage(payload):
++    if payload.get('ediciones'): return {str(x) for x in payload['ediciones']}
++    # Legacy files can only prove the editions actually present in their articles.
++    return {str(a['edicion']) for a in payload.get('articulos',[]) if a.get('edicion')}
++
++def record_observation(base, name, payload):
++    """Bounded history used for stability observation; no PII or provider data."""
++    import fcntl
++    folder=Path(base)/'data/do_resilience'; folder.mkdir(parents=True,exist_ok=True)
++    with open(folder/(name+'.lock'),'a') as lock:
++        fcntl.flock(lock,fcntl.LOCK_EX)
++        path=folder/(name+'.json')
++        try: old=json.loads(path.read_text())
++        except (OSError,ValueError): old={}
++        now=time.time()
++        history=[r for r in old.get('history',[]) if r.get('at',0)>now-8*86400][-11999:]
++        sample={'at':now,**payload}; history.append(sample)
++        atomic_json(path,{'started_at':old.get('started_at',now),'updated_at':now,'latest':sample,'history':history})
+--- a/physical/do_resilience_health.py
++++ b/physical/do_resilience_health.py
+@@ -0,0 +1,67 @@
++"""Small, private snapshots. Loading the dashboard never contacts another server."""
++import argparse,json,os,shutil,socket,subprocess,time
++from pathlib import Path
++from datetime import datetime,timezone
++from zoneinfo import ZoneInfo
++from do_publication_calendar import atomic_json
++BASE=Path(__file__).resolve().parent
++NAMES={'oracle':'Oracle · Tier 1','azure':'Azure · Tier 2','physical':'Físico · Tier 3'}
++UNITS={
++ 'oracle':['quantus-portal.service','quantus-do-daily.service','quantus-do-watchdog.timer','quantus-do-billing.timer','quantus-export-standby.timer'],
++ 'azure':['quantus-portal.service','quantus-portal-standby-sync.timer'],
++ 'physical':['quantus-do-downloader.service','quantus-do-provision.timer','quantus-do-billing-monitor.timer','quantus-do-cross-watchdog.timer']}
++def read(path):
++ try:return json.loads(Path(path).read_text())
++ except (OSError,ValueError):return {}
++def collect(node,base=BASE):
++ disk=shutil.disk_usage('/'); mem={}
++ for line in Path('/proc/meminfo').read_text().splitlines():
++  k,v=line.split(':',1);mem[k]=int(v.split()[0])//1024
++ total=mem['MemTotal'];available=mem['MemAvailable'];services={}
++ for unit in UNITS[node]:
++  p=subprocess.run(['systemctl','show',unit,'-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStatus'],capture_output=True,text=True,timeout=3)
++  services[unit]=dict(line.split('=',1) for line in p.stdout.splitlines() if '=' in line)
++ result={'node':node,'observed_at':time.time(),'name':NAMES[node],'hostname':socket.gethostname(),
++  'disk':{'total_gb':round(disk.total/2**30,1),'used_gb':round(disk.used/2**30,1),'free_gb':round(disk.free/2**30,1),'used_pct':round(100*disk.used/disk.total,1)},
++  'ram':{'total_mb':total,'used_mb':total-available,'free_mb':available,'used_pct':round(100*(total-available)/total,1)},'services':services}
++ state=read(Path(base)/'data'/('do_watchdog_state.json' if node=='oracle' else 'do_tier3_cross_watchdog_state.json'))
++ result['watchdog']={k:state.get(k) for k in ['last_run_ts','last_ok','last_edition_state','last_issue_codes','commercial_chain']}
++ result['replication']=read(Path(base)/'data/do_resilience/replication.json')
++ result['observation']=read(Path(base)/f'data/do_resilience/{node}.json').get('started_at')
++ atomic_json(Path(base)/'data/do_resilience/node.json',result)
++ return result
++def get_snapshot(base=BASE,now=None):
++ now=time.time() if now is None else now;directory=Path(base)/'data/do_resilience'
++ data=read(directory/'cluster.json');local=read(directory/'node.json')
++ if local.get('node'):data[local['node']]=local
++ out={'generated_at':datetime.fromtimestamp(now,timezone.utc).isoformat(),'nodes':[]}
++ for name in ('oracle','azure','physical'):
++  node=data.get(name,{})
++  age=now-node.get('observed_at',0)
++  fresh=0<=age<=180
++  node={**node,'name':NAMES[name],'node':name,'fresh':fresh,'age_seconds':round(age) if node else None,'status':'ONLINE' if fresh else 'SIN DATOS RECIENTES'}
++  if not fresh:node.update(disk={},ram={},services={})
++  node.setdefault('disk',{});node.setdefault('ram',{});node.setdefault('services',{})
++  node['observed_label']=datetime.fromtimestamp(node['observed_at'],ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M:%S') if node.get('observed_at') else 'Sin datos'
++  node['watchdog_fresh']=fresh and 0 <= now-(node.get('watchdog') or {}).get('last_run_ts',0) <= 1200 if (node.get('watchdog') or {}).get('last_run_ts') else False
++  node['role']={'oracle':'Web y autoridad de pagos','azure':'Respaldo; promoción de pagos no habilitada','physical':'Ingesta y procesamiento'}[name]
++  node['sentinel_status']='SIN DATOS' if not fresh else ('WARNING' if node['disk'].get('used_pct',100)>=65 else 'NORMAL')
++  out['onprem' if name=='physical' else name]=node;out['nodes'].append(node)
++ return out
++def main():
++ parser=argparse.ArgumentParser();parser.add_argument('--node',choices=NAMES,required=True);args=parser.parse_args()
++ local=collect(args.node);directory=BASE/'data/do_resilience'
++ if args.node=='oracle':
++  cluster={'oracle':local,'azure':read('/var/lib/quantus-resilience-inbox/azure.json')}
++  try:
++   p=subprocess.run(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=4','root@100.117.44.3','cat /opt/quantus/portal/data/do_resilience/node.json'],capture_output=True,text=True,timeout=8)
++   cluster['physical']=json.loads(p.stdout)
++  except (subprocess.SubprocessError,ValueError,OSError):cluster['physical']=read(directory/'cluster.json').get('physical',{})
++  atomic_json(directory/'cluster.json',cluster)
++ elif args.node=='azure':
++  p=subprocess.run(['scp','-q','-o','BatchMode=yes','-o','ConnectTimeout=5','-i','/home/felipemejias/.ssh/id_pjud_backup_ed25519',str(directory/'node.json'),'pjudbak@100.108.188.15:/var/lib/quantus-resilience-inbox/azure.next.json'],capture_output=True,text=True,timeout=15)
++  if p.returncode:raise RuntimeError('telemetry_upload_failed')
++  p=subprocess.run(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=5','-i','/home/felipemejias/.ssh/id_pjud_backup_ed25519','pjudbak@100.108.188.15','mv /var/lib/quantus-resilience-inbox/azure.next.json /var/lib/quantus-resilience-inbox/azure.json'],capture_output=True,text=True,timeout=10)
++  if p.returncode:raise RuntimeError('telemetry_publish_failed')
++ print(json.dumps({'node':args.node,'observed_at':local['observed_at']}))
++if __name__=='__main__':main()
+--- a/physical/do_ediciones.py
++++ b/physical/do_ediciones.py
+@@ -4,6 +4,9 @@
+ import time
+ import datetime
+ import unicodedata
++from pathlib import Path
++from zoneinfo import ZoneInfo
++from do_publication_calendar import publication_evidence, SourceUnavailable, atomic_json, edition_coverage
+ 
+ import requests
+ from pypdf import PdfReader
+@@ -191,28 +194,10 @@
+ 
+ 
+ def edicion_del_dia(fecha_iso=None):
+-    fecha_iso = fecha_iso or datetime.date.today().isoformat()
+-    estado = cargar_estado()
+-    base_edicion = estado.get("edicion", 44512)
+-    base_fecha = estado.get("fecha", "2026-07-30")
+-    diff = _dias_utiles_entre(base_fecha, fecha_iso)
+-    candidatos = [base_edicion + diff, base_edicion + diff + 1, base_edicion + diff + 2,
+-                  base_edicion + diff + 3, base_edicion + diff - 1, base_edicion + diff - 2,
+-                  base_edicion + diff + 4]
+-    vistos = []
+-    for edicion in candidatos:
+-        if edicion in vistos:
+-            continue
+-        vistos.append(edicion)
+-        data = descargar_pdf(_url_sumario(fecha_iso, edicion))
+-        if data is None:
+-            continue
+-        texto = _leer_texto_pdf_rapido(data)
+-        if _validar_sumario(texto, edicion):
+-            guardar_estado(fecha_iso, edicion)
+-            return edicion
+-        print(f"  [do_ediciones] {fecha_iso}: candidato edicion {edicion} no corresponde")
+-    return None
++    fecha_iso = fecha_iso or datetime.datetime.now(ZoneInfo('America/Santiago')).date().isoformat()
++    evidence = publication_evidence(fecha_iso, BASE_DIR)
++    if evidence['status'] == 'source_error': raise SourceUnavailable(evidence.get('error','source_error'))
++    return evidence['editions'][0] if evidence['editions'] else None
+ 
+ 
+ def _leer_texto_pdf_rapido(data):
+@@ -306,42 +291,46 @@
+     return meta
+ 
+ 
+-def descargar_edicion(fecha_iso=None, forzar=False, solo_meta=False):
+-    fecha_iso = fecha_iso or datetime.date.today().isoformat()
++def _descargar_edicion_locked(fecha_iso=None, forzar=False, solo_meta=False):
++    fecha_iso = fecha_iso or datetime.datetime.now(ZoneInfo('America/Santiago')).date().isoformat()
+     carpeta_dia = os.path.join(EDICIONES_DIR, fecha_iso)
+     sumario_path = os.path.join(carpeta_dia, "sumario.pdf")
+     index_path = os.path.join(carpeta_dia, "articulos.json")
++
++    evidence = publication_evidence(fecha_iso, BASE_DIR, refresh=forzar)
++    if evidence['status'] == 'source_error':
++        raise SourceUnavailable(evidence.get('error', 'source_error'))
++    if evidence['status'] == 'no_publication': return None
++    editions = evidence['editions']
+ 
+     if not forzar and os.path.exists(index_path):
+         try:
+             with open(index_path, "r", encoding="utf-8") as f:
+                 cache = json.load(f)
+-            if cache.get("fallidos", 0) == 0 and cache.get("texto_vacio", 0) == 0 and cache.get("parser_version") == 2:
++            if cache.get("coverage_complete") and cache.get("parser_version") == 2 and edition_coverage(cache) == set(editions):
+                 return cache
+             print(f"[do_ediciones] {fecha_iso}: cache parcial ({cache.get('fallidos')} fallidos) — completando faltantes...", flush=True)
+         except Exception:
+             pass
+ 
+-    print(f"[do_ediciones] Buscando edicion para {fecha_iso}...")
+-    edicion = edicion_del_dia(fecha_iso)
+-    if edicion is None:
+-        print(f"[do_ediciones] {fecha_iso}: no hay edicion publicada aun (retraso/feriado).")
+-        return None
+-
+-    data_sumario = descargar_pdf(_url_sumario(fecha_iso, edicion))
+-    if data_sumario is None:
+-        print(f"[do_ediciones] No se pudo bajar el sumario de la edicion {edicion}.")
+-        return None
+-
+-    texto_sumario = _leer_texto_pdf_rapido(data_sumario)
+-    metas = _parsear_sumario(texto_sumario, fecha_iso, edicion)
+-    print(f"[do_ediciones] Edicion {edicion} ({fecha_iso}): {len(metas)} publicaciones en el sumario.")
+-
++    edicion = editions[0]
+     os.makedirs(carpeta_dia, exist_ok=True)
+     articulos_dir = os.path.join(carpeta_dia, "articulos")
+     os.makedirs(articulos_dir, exist_ok=True)
+-    with open(sumario_path, "wb") as f:
+-        f.write(data_sumario)
++    metas = []
++    for edition_id in editions:
++        data_sumario = descargar_pdf(_url_sumario(fecha_iso, edition_id))
++        if data_sumario is None:
++            raise SourceUnavailable('summary_download_failed:' + edition_id)
++        texto_sumario = _leer_texto_pdf_rapido(data_sumario)
++        parsed = _parsear_sumario(texto_sumario, fecha_iso, edition_id)
++        if not parsed:
++            raise SourceUnavailable('summary_empty_or_unrecognized:' + edition_id)
++        metas.extend(parsed)
++        with open(os.path.join(carpeta_dia, 'sumario-' + edition_id + '.pdf'), 'wb') as output:
++            output.write(data_sumario)
++    if len({m['cve'] for m in metas}) != len(metas):
++        raise SourceUnavailable('duplicate_cve_in_catalog')
+ 
+     articulos = []
+     fallidos = 0
+@@ -351,7 +340,7 @@
+         meta["archivo_pdf"] = destino
+         if not forzar and os.path.exists(destino):
+             meta["texto"] = _leer_texto_pdf(destino)
+-            meta["url"] = _url_articulo(fecha_iso, edicion, meta["carpeta"], meta["cve"])
++            meta["url"] = _url_articulo(fecha_iso, meta["edicion"], meta["carpeta"], meta["cve"])
+             meta["bytes"] = os.path.getsize(destino)
+             articulos.append(meta)
+         else:
+@@ -389,6 +378,7 @@
+     resultado = {
+         "fecha": fecha_iso,
+         "edicion": edicion,
++        "ediciones": editions,
+         "articulos": articulos,
+         "descargado_en": datetime.datetime.now().isoformat(),
+         "fallidos": fallidos,
+@@ -398,10 +388,20 @@
+         "esperados": len(metas),
+         "coverage_complete": bool(metas) and len(articulos)==len(metas) and not fallidos and not cuarentena and all(a.get("texto", "").strip() for a in articulos),
+     }
+-    with open(index_path, "w", encoding="utf-8") as f:
+-        json.dump(resultado, f, indent=2, ensure_ascii=False)
++    atomic_json(index_path, resultado)
+     return resultado
+ 
++
++
++def descargar_edicion(fecha_iso=None, forzar=False, solo_meta=False):
++    import fcntl
++    fecha_iso = fecha_iso or datetime.datetime.now(ZoneInfo('America/Santiago')).date().isoformat()
++    datetime.date.fromisoformat(fecha_iso)
++    os.makedirs(EDICIONES_DIR, exist_ok=True)
++    with open(os.path.join(EDICIONES_DIR, '.download-' + fecha_iso + '.lock'), 'a') as lock:
++        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
++        except BlockingIOError: raise SourceUnavailable('download_already_running:' + fecha_iso)
++        return _descargar_edicion_locked(fecha_iso, forzar, solo_meta)
+ 
+ 
+ def _validar_integridad_articulo(art):
+--- a/physical/scripts/do_tier3_cross_watchdog.py
++++ b/physical/scripts/do_tier3_cross_watchdog.py
+@@ -26,7 +26,9 @@
+ from pathlib import Path
+ from zoneinfo import ZoneInfo
+ 
+-BASE = Path('/opt/quantus/portal')
++BASE = Path(__file__).resolve().parents[1]
++sys.path.insert(0,str(BASE))
++from do_publication_calendar import latest_publication, record_observation
+ CHILE_TZ = ZoneInfo('America/Santiago')
+ DEFAULT_STATE_FILE = BASE / 'data' / 'do_tier3_cross_watchdog_state.json'
+ DEFAULT_PEOPLE_FILE = BASE / 'do_people.json'
+@@ -181,8 +183,18 @@
+         try:
+             newest = conn.execute('SELECT max(fecha) FROM publicaciones').fetchone()[0]
+             now_cl = datetime.now(CHILE_TZ)
+-            if now_cl.weekday() <= 5 and now_cl.hour >= 14 and newest != now_cl.date().isoformat():
+-                add_issue(issues, 'WARNING', f'tier3_db:stale_{newest}', 'do_historico.db atrasado en Tier 3', f'Última fecha={newest}, hoy={now_cl.date().isoformat()}')
++            evidence = latest_publication(now_cl.date(), BASE)
++            if evidence['status'] == 'source_error':
++                add_issue(issues, 'WARNING', 'tier3_source:unknown', 'Fuente oficial no verificable', evidence.get('error','source_error'))
++            elif now_cl.hour >= 14 and (not newest or str(newest) < evidence['date']):
++                add_issue(issues, 'WARNING', 'tier3_db:stale', 'do_historico.db atrasado en Tier 3', f"Última fecha={newest}, publicada={evidence['date']}")
++            if evidence['status'] == 'published':
++                from do_publication_calendar import edition_coverage
++                index = BASE/'data/do_ediciones'/evidence['date']/'articulos.json'
++                try: covered=edition_coverage(json.loads(index.read_text()))
++                except (OSError,ValueError): covered=set()
++                missing=set(evidence['editions'])-covered
++                if missing: add_issue(issues,'CRITICAL','tier3_editions:missing','Ediciones sin cobertura comprobada en Tier 3',','.join(sorted(missing)))
+             bad_recent = 0
+             for cve, tit, url in conn.execute("SELECT cve, titulo, url FROM publicaciones WHERE fecha >= '2026-12-01'"):
+                 if cve and f'/{int(cve)}.pdf' not in (url or ''):
+@@ -286,7 +298,7 @@
+                 if sent:
+                     state['last_fingerprint'] = fp
+                     state['last_alert_ts'] = now
+-    elif prev_fp:
++    elif prev_fp and state.get('clean_runs',0) >= 1:
+         action = 'recovery'
+         if not args.dry_run:
+             sent = send_direct_smtp('[RECUPERADO DO TIER-3→ORACLE] Todo normalizado', format_html('Recuperación confirmada (Tier 3 → Oracle)', []))
+@@ -294,8 +306,11 @@
+                 state['last_fingerprint'] = ''
+                 state['last_alert_ts'] = now
+ 
++    state['clean_runs'] = 0 if issues else state.get('clean_runs',0)+1
++    state['last_issue_codes'] = [{'severity':i['severity'],'code':i['code']} for i in issues]
+     if not args.dry_run:
+         save_state(state_file, state)
++        record_observation(BASE, 'physical', {'ok':not issues,'issues':state['last_issue_codes']})
+ 
+     print(json.dumps({'ok': len(issues) == 0, 'issues_count': len(issues), 'issues': issues, 'action': action, 'sent': sent, 'dry_run': args.dry_run}, ensure_ascii=False))
+     return 0
+--- a/physical/scripts/run_do_downloader.py
++++ b/physical/scripts/run_do_downloader.py
+@@ -12,6 +12,7 @@
+ import json
+ import logging
+ import datetime
++from zoneinfo import ZoneInfo
+ 
+ BASE_DIR = "/opt/quantus/portal"
+ if not os.path.exists(BASE_DIR):
+@@ -37,14 +38,18 @@
+ log = logging.getLogger("DODownloader")
+ 
+ def ejecutar_descarga_diaria():
+-    hoy = datetime.date.today().isoformat()
++    hoy = datetime.datetime.now(ZoneInfo('America/Santiago')).date().isoformat()
++    errors = []
+     log.info("=== INICIO Descarga Diario Oficial para fecha: %s ===", hoy)
+ 
+     try:
+         # 1. Ejecutar descarga de la edición de hoy (o más reciente)
+-        res_descarga = do_ediciones.descargar_edicion()
++        for offset in range(3):
++            day = (datetime.date.fromisoformat(hoy)-datetime.timedelta(days=offset)).isoformat()
++            res_descarga = do_ediciones.descargar_edicion(day)
+         log.info("Resultado descarga: %s", res_descarga.get("resumen") if isinstance(res_descarga, dict) else res_descarga)
+     except Exception as exc:
++        errors.append(type(exc).__name__)
+         log.error("Error durante descargar_edicion(): %s", exc)
+ 
+     # 2. Volcar a do_historico.db todo lo que se haya descargado
+@@ -61,6 +66,7 @@
+                     log.info("Edición %s (%s): %d artículos nuevos insertados en BD.", d.get("edicion"), d.get("fecha"), nuevos)
+                     total_nuevos += nuevos
+         except Exception as e:
++            errors.append(type(e).__name__)
+             log.error("Error procesando %s: %s", articulos_file, e)
+ 
+     # 3. Mantenimiento y purga de PDFs antiguos (>9 días)
+@@ -74,6 +80,7 @@
+     resumen_bd = do_historico.resumen()
+     log.info("Resumen Base de Datos Histórica: %s", resumen_bd)
+     log.info("=== FIN Descarga Diario Oficial (Nuevos: %d) ===", total_nuevos)
++    if errors: raise RuntimeError('ingestion_incomplete:' + ','.join(errors))
+     return total_nuevos
+ 
+ if __name__ == "__main__":
+--- a/physical/scripts/do_recovery.py
++++ b/physical/scripts/do_recovery.py
+@@ -0,0 +1,45 @@
++"""Bounded download/ingestion recovery only. Does not import any mail or billing worker."""
++import argparse,fcntl,json,sys,time
++from pathlib import Path
++from datetime import datetime,timedelta
++BASE=Path(__file__).resolve().parents[1];sys.path.insert(0,str(BASE))
++from do_publication_calendar import publication_evidence,edition_coverage,atomic_json,ZONE
++def recover(node,base=BASE):
++ folder=base/'data/do_resilience';folder.mkdir(parents=True,exist_ok=True)
++ with open(folder/'recovery.lock','a') as lock:
++  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
++  state_path=folder/'recovery.json'
++  try:state=json.loads(state_path.read_text())
++  except (OSError,ValueError):state={}
++  today=datetime.now(ZONE).date();state['at']=time.time();state.pop('source_error',None)
++  state={k:v for k,v in state.items() if not (len(k)==10 and k[:4].isdigit() and k<str(today-timedelta(days=8)))}
++  for offset in range(3):
++   day=str(today-timedelta(days=offset));evidence=publication_evidence(day,base)
++   if evidence['status']=='source_error':state['source_error']=evidence.get('error');continue
++   if evidence['status']=='no_publication':continue
++   index=base/'data/do_ediciones'/day/'articulos.json'
++   try:data=json.loads(index.read_text())
++   except (OSError,ValueError):data={}
++   complete=data.get('coverage_complete') and set(evidence['editions'])<=edition_coverage(data)
++   job=state.setdefault(day,{'attempts':0,'next_at':0})
++   fingerprint=sorted(evidence['editions'])
++   if job.get('expected_editions')!=fingerprint:
++    job.clear();job.update(attempts=0,next_at=0,expected_editions=fingerprint)
++   if complete and (node!='physical' or job.get('ingested')):continue
++   if job.get('attempts',0)>=5 or job.get('next_at',0)>time.time():continue
++   job['attempts']=job.get('attempts',0)+1;job['next_at']=time.time()+min(21600,300*2**(job['attempts']-1));job['status']='running'
++   atomic_json(state_path,state)
++   try:
++    import do_ediciones
++    payload=do_ediciones.descargar_edicion(day)
++    if not payload or not payload.get('coverage_complete'):raise RuntimeError('download_incomplete')
++    if node=='physical':
++     import do_historico
++     do_historico.guardar_publicaciones(payload['articulos']);job['ingested']=True
++    job.update(status='complete',completed_at=time.time(),editions=payload['ediciones']);job.pop('error',None)
++   except Exception as exc:job.update(status='failed',error=type(exc).__name__+':'+str(exc)[:160])
++   break # at most one publication day per invocation
++  atomic_json(state_path,state)
++  return {k:v for k,v in state.items() if isinstance(v,dict)}
++if __name__=='__main__':
++ p=argparse.ArgumentParser();p.add_argument('--node',choices=['oracle','physical'],required=True);a=p.parse_args();print(json.dumps(recover(a.node)))
+--- a/azure/do_publication_calendar.py
++++ b/azure/do_publication_calendar.py
+@@ -0,0 +1,114 @@
++"""Official publication evidence, independent of the host timezone or journal rotation.
++
++No billing, message delivery or synthetic publication records. A negative result is
++an observation at a time, never a permanent calendar exclusion.
++"""
++from __future__ import annotations
++import hashlib, html, json, os, re, tempfile, time
++import urllib.parse, urllib.request
++from datetime import date, datetime, timedelta
++from pathlib import Path
++from zoneinfo import ZoneInfo
++
++ZONE = ZoneInfo('America/Santiago')
++BASE = Path(__file__).resolve().parent
++HOST = 'www.diariooficial.interior.gob.cl'
++MONTHS = ('enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre').split()
++
++class SourceUnavailable(RuntimeError):
++    pass
++
++def atomic_json(path, value):
++    path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
++    fd, tmp = tempfile.mkstemp(prefix='.'+path.name+'.', dir=path.parent)
++    try:
++        with os.fdopen(fd, 'w', encoding='utf-8') as out:
++            json.dump(value, out, ensure_ascii=False, indent=2); out.flush(); os.fsync(out.fileno())
++        os.chmod(tmp, 0o640)
++        owner=path.parent.stat()
++        try: os.chown(tmp, owner.st_uid, owner.st_gid)
++        except PermissionError: pass
++        os.replace(tmp, path)
++    finally:
++        if os.path.exists(tmp): os.unlink(tmp)
++
++def parse_catalog(document, day):
++    day = date.fromisoformat(str(day))
++    text = html.unescape(re.sub(r'<[^>]+>', ' ', document)).lower()
++    text = re.sub(r'\s+', ' ', text)
++    if not re.search(rf'\b0?{day.day} de {MONTHS[day.month-1]} de {day.year}\b', text):
++        raise SourceUnavailable('catalog_date_mismatch')
++    editions = set()
++    for href in re.findall(r'href\s*=\s*[\"\x27]([^\"\x27]+)', document, re.I):
++        parsed = urllib.parse.urlparse(html.unescape(href))
++        if parsed.netloc and parsed.hostname != HOST: continue
++        query = urllib.parse.parse_qs(parsed.query)
++        for value in query.get('edition', []):
++            if query.get('date') == [day.strftime('%d-%m-%Y')] and re.fullmatch(r'\d{4,7}(?:-[A-Z0-9]+)?', value):
++                editions.add(value)
++        m = re.fullmatch(rf'/publicaciones/{day:%Y/%m/%d}/sumarios/(\d{{4,7}}(?:-[A-Z0-9]+)?)\.pdf', parsed.path)
++        if m: editions.add(m.group(1))
++    if editions: return {'status':'published', 'editions':sorted(editions)}
++    empty_path = f'/publicaciones/{day:%Y/%m/%d}/sumarios/.pdf'
++    if empty_path in document and 'no existen publicaciones en esta edición en la fecha seleccionada' in text:
++        return {'status':'no_publication', 'editions':[]}
++    raise SourceUnavailable('catalog_format_unrecognized')
++
++def publication_evidence(day, base=BASE, *, refresh=False, now=None, fetch=None, persist=True):
++    day = date.fromisoformat(str(day)); now = time.time() if now is None else now
++    cache = Path(base)/'data/do_publication_evidence'/f'{day}.json'
++    if not refresh:
++        try:
++            old = json.loads(cache.read_text())
++            age = now-float(old['checked_at'])
++            if old.get('date') == str(day) and 0 <= age < (600 if old.get('status') != 'source_error' else 60):
++                return old
++        except (OSError, ValueError, KeyError, TypeError): pass
++    url = f'https://{HOST}/edicionelectronica/index.php?date={day:%d-%m-%Y}'
++    result = {'date':str(day),'checked_at':now,'source':url,'editions':[]}
++    try:
++        if fetch:
++            raw = fetch(url)
++        else:
++            req = urllib.request.Request(url, headers={'User-Agent':'QuantusPublicationEvidence/1.0'})
++            with urllib.request.urlopen(req, timeout=6) as response:
++                if urllib.parse.urlparse(response.url).hostname != HOST or response.status != 200:
++                    raise SourceUnavailable('unexpected_response')
++                raw = response.read(2_000_001)
++            if len(raw)>2_000_000: raise SourceUnavailable('catalog_too_large')
++        if isinstance(raw, bytes): raw=raw.decode('utf-8', errors='replace')
++        result.update(parse_catalog(raw, day))
++        result['sha256']=hashlib.sha256(raw.encode()).hexdigest()
++    except Exception as exc:
++        result.update(status='source_error',error=type(exc).__name__+':'+str(exc)[:160])
++    if persist:
++        try: atomic_json(cache, result)
++        except OSError: result['cache_write_failed']=True
++    return result
++
++def latest_publication(day, base=BASE, *, lookup=None, days=7):
++    lookup=lookup or (lambda value:publication_evidence(value,base))
++    for offset in range(days):
++        candidate=date.fromisoformat(str(day))-timedelta(days=offset)
++        evidence=lookup(candidate)
++        if evidence['status'] in ('published','source_error'): return evidence
++    return {'status':'source_error','date':str(day),'error':'no_verified_publication_in_window','editions':[]}
++
++def edition_coverage(payload):
++    if payload.get('ediciones'): return {str(x) for x in payload['ediciones']}
++    # Legacy files can only prove the editions actually present in their articles.
++    return {str(a['edicion']) for a in payload.get('articulos',[]) if a.get('edicion')}
++
++def record_observation(base, name, payload):
++    """Bounded history used for stability observation; no PII or provider data."""
++    import fcntl
++    folder=Path(base)/'data/do_resilience'; folder.mkdir(parents=True,exist_ok=True)
++    with open(folder/(name+'.lock'),'a') as lock:
++        fcntl.flock(lock,fcntl.LOCK_EX)
++        path=folder/(name+'.json')
++        try: old=json.loads(path.read_text())
++        except (OSError,ValueError): old={}
++        now=time.time()
++        history=[r for r in old.get('history',[]) if r.get('at',0)>now-8*86400][-11999:]
++        sample={'at':now,**payload}; history.append(sample)
++        atomic_json(path,{'started_at':old.get('started_at',now),'updated_at':now,'latest':sample,'history':history})
+--- a/azure/do_resilience_health.py
++++ b/azure/do_resilience_health.py
+@@ -0,0 +1,67 @@
++"""Small, private snapshots. Loading the dashboard never contacts another server."""
++import argparse,json,os,shutil,socket,subprocess,time
++from pathlib import Path
++from datetime import datetime,timezone
++from zoneinfo import ZoneInfo
++from do_publication_calendar import atomic_json
++BASE=Path(__file__).resolve().parent
++NAMES={'oracle':'Oracle · Tier 1','azure':'Azure · Tier 2','physical':'Físico · Tier 3'}
++UNITS={
++ 'oracle':['quantus-portal.service','quantus-do-daily.service','quantus-do-watchdog.timer','quantus-do-billing.timer','quantus-export-standby.timer'],
++ 'azure':['quantus-portal.service','quantus-portal-standby-sync.timer'],
++ 'physical':['quantus-do-downloader.service','quantus-do-provision.timer','quantus-do-billing-monitor.timer','quantus-do-cross-watchdog.timer']}
++def read(path):
++ try:return json.loads(Path(path).read_text())
++ except (OSError,ValueError):return {}
++def collect(node,base=BASE):
++ disk=shutil.disk_usage('/'); mem={}
++ for line in Path('/proc/meminfo').read_text().splitlines():
++  k,v=line.split(':',1);mem[k]=int(v.split()[0])//1024
++ total=mem['MemTotal'];available=mem['MemAvailable'];services={}
++ for unit in UNITS[node]:
++  p=subprocess.run(['systemctl','show',unit,'-p','ActiveState','-p','SubState','-p','Result','-p','ExecMainStatus'],capture_output=True,text=True,timeout=3)
++  services[unit]=dict(line.split('=',1) for line in p.stdout.splitlines() if '=' in line)
++ result={'node':node,'observed_at':time.time(),'name':NAMES[node],'hostname':socket.gethostname(),
++  'disk':{'total_gb':round(disk.total/2**30,1),'used_gb':round(disk.used/2**30,1),'free_gb':round(disk.free/2**30,1),'used_pct':round(100*disk.used/disk.total,1)},
++  'ram':{'total_mb':total,'used_mb':total-available,'free_mb':available,'used_pct':round(100*(total-available)/total,1)},'services':services}
++ state=read(Path(base)/'data'/('do_watchdog_state.json' if node=='oracle' else 'do_tier3_cross_watchdog_state.json'))
++ result['watchdog']={k:state.get(k) for k in ['last_run_ts','last_ok','last_edition_state','last_issue_codes','commercial_chain']}
++ result['replication']=read(Path(base)/'data/do_resilience/replication.json')
++ result['observation']=read(Path(base)/f'data/do_resilience/{node}.json').get('started_at')
++ atomic_json(Path(base)/'data/do_resilience/node.json',result)
++ return result
++def get_snapshot(base=BASE,now=None):
++ now=time.time() if now is None else now;directory=Path(base)/'data/do_resilience'
++ data=read(directory/'cluster.json');local=read(directory/'node.json')
++ if local.get('node'):data[local['node']]=local
++ out={'generated_at':datetime.fromtimestamp(now,timezone.utc).isoformat(),'nodes':[]}
++ for name in ('oracle','azure','physical'):
++  node=data.get(name,{})
++  age=now-node.get('observed_at',0)
++  fresh=0<=age<=180
++  node={**node,'name':NAMES[name],'node':name,'fresh':fresh,'age_seconds':round(age) if node else None,'status':'ONLINE' if fresh else 'SIN DATOS RECIENTES'}
++  if not fresh:node.update(disk={},ram={},services={})
++  node.setdefault('disk',{});node.setdefault('ram',{});node.setdefault('services',{})
++  node['observed_label']=datetime.fromtimestamp(node['observed_at'],ZoneInfo('America/Santiago')).strftime('%d/%m/%Y %H:%M:%S') if node.get('observed_at') else 'Sin datos'
++  node['watchdog_fresh']=fresh and 0 <= now-(node.get('watchdog') or {}).get('last_run_ts',0) <= 1200 if (node.get('watchdog') or {}).get('last_run_ts') else False
++  node['role']={'oracle':'Web y autoridad de pagos','azure':'Respaldo; promoción de pagos no habilitada','physical':'Ingesta y procesamiento'}[name]
++  node['sentinel_status']='SIN DATOS' if not fresh else ('WARNING' if node['disk'].get('used_pct',100)>=65 else 'NORMAL')
++  out['onprem' if name=='physical' else name]=node;out['nodes'].append(node)
++ return out
++def main():
++ parser=argparse.ArgumentParser();parser.add_argument('--node',choices=NAMES,required=True);args=parser.parse_args()
++ local=collect(args.node);directory=BASE/'data/do_resilience'
++ if args.node=='oracle':
++  cluster={'oracle':local,'azure':read('/var/lib/quantus-resilience-inbox/azure.json')}
++  try:
++   p=subprocess.run(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=4','root@100.117.44.3','cat /opt/quantus/portal/data/do_resilience/node.json'],capture_output=True,text=True,timeout=8)
++   cluster['physical']=json.loads(p.stdout)
++  except (subprocess.SubprocessError,ValueError,OSError):cluster['physical']=read(directory/'cluster.json').get('physical',{})
++  atomic_json(directory/'cluster.json',cluster)
++ elif args.node=='azure':
++  p=subprocess.run(['scp','-q','-o','BatchMode=yes','-o','ConnectTimeout=5','-i','/home/felipemejias/.ssh/id_pjud_backup_ed25519',str(directory/'node.json'),'pjudbak@100.108.188.15:/var/lib/quantus-resilience-inbox/azure.next.json'],capture_output=True,text=True,timeout=15)
++  if p.returncode:raise RuntimeError('telemetry_upload_failed')
++  p=subprocess.run(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=5','-i','/home/felipemejias/.ssh/id_pjud_backup_ed25519','pjudbak@100.108.188.15','mv /var/lib/quantus-resilience-inbox/azure.next.json /var/lib/quantus-resilience-inbox/azure.json'],capture_output=True,text=True,timeout=10)
++  if p.returncode:raise RuntimeError('telemetry_publish_failed')
++ print(json.dumps({'node':args.node,'observed_at':local['observed_at']}))
++if __name__=='__main__':main()
+--- a/azure/do_standby_snapshot.py
++++ b/azure/do_standby_snapshot.py
+@@ -0,0 +1,91 @@
++"""Coherent SQLite recovery snapshots. Never promotes a second billing writer."""
++import argparse,fcntl,hashlib,json,os,re,shutil,sqlite3,subprocess,tempfile,time
++from pathlib import Path
++from contextlib import closing
++from do_publication_calendar import atomic_json
++BASE=Path(__file__).resolve().parent
++FILES={'quantus_ecosystem.db':'data/quantus_ecosystem.db','do_intelligence.sqlite3':'data/do_intelligence.sqlite3','do_people.json':'do_people.json'}
++def digest(path):
++ h=hashlib.sha256()
++ with open(path,'rb') as f:
++  for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
++ return h.hexdigest()
++def validate(folder,manifest):
++ if set(manifest['files'])!=set(FILES):raise ValueError('snapshot_file_set_mismatch')
++ for name,info in manifest['files'].items():
++  path=Path(folder)/name
++  if path.stat().st_size!=info['bytes'] or digest(path)!=info['sha256']:raise ValueError('snapshot_hash_mismatch:'+name)
++  if name.endswith(('.db','.sqlite3')):
++   with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as conn:
++    if conn.execute('PRAGMA quick_check').fetchone()[0]!='ok':raise ValueError('snapshot_integrity_failed:'+name)
++  else:
++   if not isinstance(json.loads(path.read_text()),list):raise ValueError('people_invalid')
++ with closing(sqlite3.connect((Path(folder)/'quantus_ecosystem.db').resolve().as_uri()+'?mode=ro',uri=True)) as conn:
++  required={'do_billing_orders','do_billing_payments','do_billing_periods','do_billing_outbox','clientes'}
++  actual={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
++  if not required<=actual:raise ValueError('canonical_schema_missing')
++  if conn.execute('SELECT count(*) FROM (SELECT rut FROM clientes GROUP BY rut HAVING count(*)>1)').fetchone()[0]:raise ValueError('duplicate_client_identity')
++ return True
++def publish_link(root,generation):
++ link=Path(root)/'.current.next'
++ if link.is_symlink():link.unlink()
++ link.symlink_to(generation);os.replace(link,Path(root)/'current')
++def export(root,base=BASE):
++ root=Path(root);root.mkdir(parents=True,exist_ok=True)
++ with open(root/'.lock','a') as lock:
++  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
++  generation=time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+os.urandom(3).hex()
++  folder=root/generation;folder.mkdir(mode=0o750)
++  manifest={'version':1,'generation':generation,'created_at':time.time(),'files':{},'billing_writer':'oracle','promotion':'requires_fencing_and_compatible_runtime'}
++  for name,rel in FILES.items():
++   target=folder/name;source=Path(base)/rel
++   if name.endswith(('.db','.sqlite3')):
++    with closing(sqlite3.connect(source.resolve().as_uri()+'?mode=ro',uri=True,timeout=10)) as src,closing(sqlite3.connect(target)) as dst:src.backup(dst,pages=256,sleep=.05)
++   else:shutil.copyfile(source,target)
++   os.chmod(target,0o640)
++   manifest['files'][name]={'bytes':target.stat().st_size,'sha256':digest(target)}
++  atomic_json(folder/'manifest.json',manifest);validate(folder,manifest);publish_link(root,generation)
++  # Retain a bounded recovery window, never remove the current generation.
++  for old in sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink() and re.fullmatch(r'\d{8}T\d{6}Z-[a-f0-9]{6}',p.name))[:-4]:shutil.rmtree(old)
++  atomic_json(Path(base)/'data/do_resilience/replication.json',{'status':'export_verified','at':time.time(),'generation':generation,'files':list(FILES)})
++  return manifest
++def restore_read_model(source,target,timeout=20):
++ # SQLite's backup transaction keeps open WAL readers valid; replacing the
++ # pathname would strand their connections on an obsolete inode.
++ deadline=time.monotonic()+timeout
++ def progress(status,remaining,total):
++  if time.monotonic()>deadline:raise TimeoutError('standby_live_database_busy')
++ with closing(sqlite3.connect(Path(source).resolve().as_uri()+'?mode=ro',uri=True)) as src,closing(sqlite3.connect(target,timeout=2)) as dst:
++  src.backup(dst,pages=256,progress=progress,sleep=.05)
++def receive(root,base=BASE):
++ root=Path(root);root.mkdir(parents=True,exist_ok=True)
++ options=['-q','-o','BatchMode=yes','-o','ConnectTimeout=8','-i','/home/felipemejias/.ssh/id_pjud_backup_ed25519']
++ remote='pjudbak@100.108.188.15:/var/backups/quantus-standby/resilience/'
++ with open(root/'.lock','a') as lock:
++  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
++  with tempfile.TemporaryDirectory(prefix='.incoming-',dir=root) as temporary:
++   folder=Path(temporary)
++   subprocess.run(['scp',*options,remote+'current/manifest.json',str(folder/'manifest.json')],check=True,timeout=25,capture_output=True)
++   manifest=json.loads((folder/'manifest.json').read_text());generation=manifest['generation']
++   if not re.fullmatch(r'\d{8}T\d{6}Z-[a-f0-9]{6}',generation):raise ValueError('generation_invalid')
++   if not 0 <= time.time()-manifest['created_at'] <= 1800:raise ValueError('snapshot_stale')
++   for name in FILES:subprocess.run(['scp',*options,remote+generation+'/'+name,str(folder/name)],check=True,timeout=45,capture_output=True)
++   validate(folder,manifest)
++   final=root/generation
++   if not final.exists():shutil.copytree(folder,final)
++   publish_link(root,generation)
++   # Preserve the existing read-model synchronization, after manifest validation.
++   # Canonical billing remains isolated; no live financial database is overwritten.
++   for name,relative in [('do_people.json','do_people.json'),('do_intelligence.sqlite3','data/do_intelligence.sqlite3')]:
++    target=Path(base)/relative
++    if name.endswith('.sqlite3'):
++     restore_read_model(final/name,target)
++    else:
++     tmp=target.with_name(target.name+'.resilience-next');shutil.copyfile(final/name,tmp);os.chmod(tmp,0o640);os.replace(tmp,target)
++  for old in sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink() and re.fullmatch(r'\d{8}T\d{6}Z-[a-f0-9]{6}',p.name))[:-4]:shutil.rmtree(old)
++  atomic_json(Path(base)/'data/do_resilience/replication.json',{'status':'recovery_copy_verified','at':time.time(),'generation':generation,'files':list(FILES),'billing_failover':'not_promoted'})
++  return manifest
++if __name__=='__main__':
++ p=argparse.ArgumentParser();p.add_argument('action',choices=['export','receive']);p.add_argument('--root',required=True);a=p.parse_args()
++ result=(export if a.action=='export' else receive)(a.root)
++ print(json.dumps({'status':'verified','generation':result['generation'],'files':list(result['files'])}))
+--- a/azure/templates/maestro_servidores.html
++++ b/azure/templates/maestro_servidores.html
+@@ -0,0 +1,26 @@
++<!doctype html>
++<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
++<title>Salud de infraestructura · Quantus</title>
++<link rel="icon" href="{{ url_for('static', filename='quantus-logo-clean.png') }}">
++<style>
++:root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif;background:#07101e;color:#e4edf8}*{box-sizing:border-box}body{margin:0}main{max-width:1320px;margin:auto;padding:32px 24px}header,nav,.title{display:flex;align-items:center;justify-content:space-between;gap:16px}header{padding-bottom:24px;border-bottom:1px solid #26344b}header img{width:44px;height:44px;object-fit:contain}.brand{display:flex;align-items:center;gap:14px}a{color:#8ecbff;text-decoration:none}nav{justify-content:flex-start;flex-wrap:wrap;margin:20px 0 32px;font-size:14px}h1{font-size:30px;letter-spacing:-1px;margin:0}h2{font-size:18px;margin:0}p,small{color:#9fadc2;line-height:1.6}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:24px 0}.card,section{background:#0d192b;border:1px solid #26344b;border-radius:14px;padding:22px}.state{font-size:11px;font-weight:700;letter-spacing:.5px;padding:6px 10px;border-radius:6px;white-space:nowrap}.fresh{background:#163b30;color:#98e3bf}.stale{background:#47321a;color:#f5cf90}.metrics{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:24px 0}.metric{background:#101f34;padding:14px;border-radius:9px}.metric b{display:block;font-size:25px;margin-bottom:4px}.label{font-size:12px;color:#9fadc2}table{width:100%;border-collapse:collapse;font-size:12px}td,th{padding:10px 4px;border-bottom:1px solid #26344b;text-align:left;overflow-wrap:anywhere}th{color:#9fadc2;font-weight:500}.note{padding:12px;background:#162236;border-radius:8px;font-size:13px;line-height:1.6;margin-top:18px}.issues{padding-left:18px;font-size:12px;overflow-wrap:anywhere}.critical{color:#ffb1a9}.warning{color:#f5cf90}button{background:#17385b;color:#e4edf8;border:1px solid #34577e;border-radius:8px;padding:10px 15px;cursor:pointer}section{margin-top:20px}footer{margin-top:24px;font-size:12px;color:#9fadc2}@media(max-width:1000px){.grid{grid-template-columns:1fr}.title{align-items:flex-start}h1{font-size:25px}}@media(max-width:480px){main{padding:20px 14px}header{align-items:flex-start}.title{display:block}.title button{margin-top:12px}}
++</style></head><body><main>
++<header><div class="brand"><img src="{{ url_for('static',filename='quantus-logo-clean.png') }}" alt="Quantus"><div><strong>QUANTUS CHILE</strong><br><small>Centro Maestro · Infraestructura</small></div></div><small>{{ user }}</small></header>
++<nav><a href="/maestro">← Centro Maestro</a><a href="/maestro#do">Radar Diario Oficial</a><a href="/maestro/salud-entregas">Salud de entregas</a></nav>
++<div class="title"><div><h1>Salud de infraestructura</h1><p>Mediciones por servidor y controles del Radar Diario Oficial.</p></div><button onclick="location.reload()">Actualizar</button></div>
++<div class="grid">
++{% for node in infra_snapshot.nodes %}
++<article class="card"><div class="title"><h2>{{ node.name }}</h2><span class="state {{ 'fresh' if node.fresh else 'stale' }}">{{ node.status }}</span></div><p>{{ node.role }}</p>
++<small>Última medición: {% if node.get('observed_at') %}{{ node.observed_label }} Chile · hace {{ node.age_seconds }} s{% else %}sin evidencia disponible{% endif %}</small>
++<div class="metrics"><div class="metric"><b>{{ node.disk.used_pct if node.fresh else '—' }}{% if node.fresh %}%{% endif %}</b><span class="label">Disco usado</span></div><div class="metric"><b>{{ node.ram.used_pct if node.fresh else '—' }}{% if node.fresh %}%{% endif %}</b><span class="label">Memoria usada</span></div></div>
++{% if node.fresh %}<p><small>{{ node.disk.free_gb }} GB libres de {{ node.disk.total_gb }} GB · {{ node.ram.free_mb }} MB de memoria disponible.</small></p>{% endif %}
++<table><thead><tr><th>Servicio</th><th>Estado / resultado</th></tr></thead><tbody>{% for name,service in node.services.items() %}<tr><td>{{ name }}</td><td>{{ service.get('ActiveState','desconocido') }} / {{ service.get('Result',service.get('SubState','desconocido')) }}</td></tr>{% else %}<tr><td colspan="2">Sin mediciones recientes.</td></tr>{% endfor %}</tbody></table>
++{% set watchdog=node.get('watchdog',{}) %}
++<div class="note"><strong>Radar Diario Oficial</strong><br>{% if node.watchdog_fresh %}{{ watchdog.get('last_edition_state') or 'Control cruzado de publicación y sincronización' }}<br>{{ 'Último control sin incidencias' if watchdog.get('last_ok') else 'Incidencias pendientes de revisión' }}{% else %}Sin control reciente acreditado.{% endif %}</div>
++<ul class="issues">{% for issue in watchdog.get('last_issue_codes') or [] %}<li class="{{ 'critical' if issue.severity=='CRITICAL' else 'warning' }}">{{ issue.severity }} · {{ issue.code }}</li>{% endfor %}</ul>
++{% if node.get('replication') %}<div class="note">Réplica: {{ node.replication.get('status','sin verificar') }}<br>Generación: {{ node.replication.get('generation','—') }}{% if node.node=='azure' %}<br>Respaldo financiero separado; no constituye un segundo servidor autorizado para cobrar.{% endif %}</div>{% endif %}
++</article>{% endfor %}
++</div>
++<section><h2>Observación de estabilidad</h2><p>Se conservan controles durante ocho días. El cierre exige siete días consecutivos de evidencia válida; una medición correcta no acredita disponibilidad mensual ni entrega de mensajes.</p><p>Una lectura de recursos con más de tres minutos se presenta como vencida. Los controles de publicación y entrega conservan su propia fecha y frecuencia.</p></section>
++<footer>QUA-DO-RESILIENCE-001 · Acceso autenticado · Información operacional sin identidades de clientes.<br>Actualización automática cada 60 segundos.</footer>
++</main><script>setTimeout(()=>location.reload(),60000);</script></body></html>
+--- a/azure/app.py
++++ b/azure/app.py
+@@ -6128,106 +6128,8 @@
+ 
+ 
+ def get_infra_snapshot():
+-    now_dt = datetime.now()
+-    tot_d, used_d, free_d = shutil.disk_usage("/")
+-    disk_onprem = {
+-        "total_gb": round(tot_d / (1024**3), 1),
+-        "used_gb": round(used_d / (1024**3), 1),
+-        "free_gb": round(free_d / (1024**3), 1),
+-        "used_pct": round((used_d / tot_d) * 100, 1)
+-    }
+-    mem_onprem = {"total_mb": 0, "used_mb": 0, "free_mb": 0, "used_pct": 0}
+-    try:
+-        with open("/proc/meminfo") as f:
+-            lines = f.readlines()
+-        mem_dict = {}
+-        for l in lines:
+-            parts = l.split(":")
+-            if len(parts) == 2:
+-                k = parts[0].strip()
+-                v = parts[1].strip().split()[0]
+-                if k in ["MemTotal", "MemAvailable"]:
+-                    mem_dict[k] = int(v) // 1024
+-        tot_m = mem_dict.get("MemTotal", 1)
+-        avail_m = mem_dict.get("MemAvailable", 0)
+-        used_m = tot_m - avail_m
+-        mem_onprem = {
+-            "total_mb": tot_m,
+-            "used_mb": used_m,
+-            "free_mb": avail_m,
+-            "used_pct": round((used_m / tot_m) * 100, 1)
+-        }
+-    except Exception:
+-        pass
+-        
+-    onprem = {
+-        "status": "ONLINE",
+-        "name": "Servidor Físico On-Premise",
+-        "ip_tailscale": "100.117.44.3",
+-        "ip_gateway": "100.93.88.89",
+-        "role": "Big Data, Velas 15m, Gaussian Bot V13, PostgreSQL Master, Storage Físico",
+-        "disk": disk_onprem,
+-        "ram": mem_onprem,
+-        "sentinel_status": "NORMAL (< 65%)" if disk_onprem["used_pct"] < 65 else "WARNING"
+-    }
+-
+-    oracle = {
+-        "status": "ONLINE",
+-        "name": "Oracle Cloud Primario (Santiago)",
+-        "ip": "146.181.50.43",
+-        "region": "sa-santiago-1 (AD-1)",
+-        "shape": "VM.Standard.E2.1.Micro",
+-        "os": "Ubuntu 24.04 Minimal",
+-        "role": "Edge Web (quantuschile.cl, biobelle.cl), Quantus ERP V1, Nginx Proxy",
+-        "disk": {"total_gb": 44.0, "used_gb": 3.7, "free_gb": 40.3, "used_pct": 8.4},
+-        "ram": {"total_mb": 951, "used_mb": 419, "free_mb": 532, "used_pct": 44.0},
+-        "swap": {"total_mb": 2048, "used_mb": 0, "free_mb": 2048},
+-        "sentinel": {"growth_rate_mb_per_day": 0.0, "status": "Óptimo (8.39% de uso)"}
+-    }
+-    try:
+-        req = urllib.request.Request("http://146.181.50.43/health.json", headers={"User-Agent": "Quantus-Monitor/1.0"})
+-        with urllib.request.urlopen(req, timeout=1.5) as resp:
+-            if resp.status == 200:
+-                odata = json.loads(resp.read().decode("utf-8"))
+-                odisk = odata.get("disk", {})
+-                if odisk:
+-                    oracle["disk"] = {
+-                        "total_gb": round(odisk.get("total_mb", 0) / 1024, 1),
+-                        "used_gb": round(odisk.get("used_mb", 0) / 1024, 1),
+-                        "free_gb": round(odisk.get("free_mb", 0) / 1024, 1),
+-                        "used_pct": odisk.get("used_pct", 8.4)
+-                    }
+-                ogrowth = odata.get("growth", {})
+-                if ogrowth:
+-                    oracle["sentinel"]["growth_rate_mb_per_day"] = ogrowth.get("growth_rate_mb_per_day", 0.0)
+-    except Exception as e:
+-        oracle["status_note"] = f"Última lectura caché: {e}"
+-
+-    azure = {
+-        "status": "ONLINE",
+-        "name": "Azure Hot Standby Activo",
+-        "vm_name": "felipemejias",
+-        "resource_group": "VM-QUANTUS-PROD-01_GRUPO",
+-        "ip": "158.23.185.184",
+-        "region": "mexicocentral",
+-        "subscription": "Azure for Students (93192784-9d36-4fb5-a8ea-eb683b44c22d)",
+-        "role": "Hot Standby Activo, Cloudflare Ingress Redundante, Réplica Web",
+-        "shape": "Standard_B1s (1 vCPU, 1GB RAM)",
+-        "os": "Ubuntu 22.04.1 LTS",
+-        "disk": {"total_gb": 62.0, "used_gb": 2.7, "free_gb": 59.3, "used_pct": 4.4},
+-        "ram": {"total_mb": 891, "used_mb": 250, "free_mb": 641, "used_pct": 28.0},
+-        "swap": {"total_mb": 2048, "used_mb": 0, "free_mb": 2048},
+-        "cloudflared_status": "CONECTADO (dfw06, dfw14, dfw08, dfw13)",
+-        "ssh_key": "servidorazure_key.cer (RSA 3072-bit)",
+-        "status_note": "100% Operativo y respondiendo tráfico vía Cloudflare"
+-    }
+-
+-    return {
+-        "generated_at": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+-        "onprem": onprem,
+-        "oracle": oracle,
+-        "azure": azure
+-    }
++    from do_resilience_health import get_snapshot
++    return get_snapshot(Path(__file__).resolve().parent)
+ 
+ 
+ # ─────────────────────────────────────────────────────────────────
