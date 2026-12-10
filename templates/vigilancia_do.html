@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+{% set use_do_studio = request.path.rstrip("/").lower() == "/do" %}<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta name="description" content="Quantus Radar del Diario Oficial de Chile — Monitoreo automático diario y alertas preventivas sobre citaciones judiciales, demandas por aviso, quiebras, sociedades y marcas.">
@@ -753,11 +753,18 @@
       }
     }
   </style>
+  {% if use_do_studio %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='quantus-do-studio.css') }}?v=20261210c">
+  <link rel="preload" as="image" href="{{ url_for('static', filename='quantus-do-radar-b0459fee5e2b.webp') }}">
+  {% endif %}
 </head>
-<body>
+<body{% if use_do_studio %} class="quantus-do-redesign"{% endif %}>
   {% include "partials/nav_header.html" %}
 
   <main>
+    {% if use_do_studio %}
+    {% include "partials/do_studio_feature.html" %}
+    {% else %}
     <!-- SECCIÓN 1: HERO CON URGENCIA LEGAL -->
     <section class="do-intel-hero" id="hero">
       <div class="do-intel-shell">
@@ -881,6 +888,7 @@
     </section>
 
     <!-- SECCIÓN 2: QUÉ DETECTAMOS EXACTAMENTE -->
+    {% endif %}
     <section class="section-padding" id="cobertura">
       <div class="container-shell">
         <div class="section-head">
@@ -1201,6 +1209,7 @@
         </button>
       </section>
     </div>
+  {% if use_do_studio %}{% include "partials/do_studio_radars.html" %}{% endif %}
   </main>
 
   <!-- MODAL DE PRE-PAGO DE MERCADO PAGO (2 PASOS) -->

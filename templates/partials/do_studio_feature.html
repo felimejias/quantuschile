@@ -1,0 +1,51 @@
+<div class="do-studio">
+  <section class="hero" id="hero" aria-labelledby="quantus-title">
+      <div class="hero-top wrap">
+        <p><strong>Diario Oficial</strong><span>Radar de Quantus Chile</span></p>
+        <p><strong>Edición 44619</strong><span>09 diciembre 2026</span></p>
+      </div>
+      <h1 class="banner" id="quantus-title">QUANTUS</h1>
+      <figure class="device">
+        <img src="{{ url_for('static', filename='quantus-do-radar-b0459fee5e2b.webp') }}" width="1200" height="1460" fetchpriority="high" decoding="async"
+             alt="Consulta de Quantus para el CVE 2916629, Comunal de Pedro Aguirre Cerda.">
+      </figure>
+      <div class="hero-action">
+        <p>Publicaciones del Diario Oficial, a la vista.</p>
+        <nav class="dock" aria-label="Acciones del buscador">
+          <a class="main-link" href="/do/buscador">Abrir buscador <span aria-hidden="true">↗</span></a>
+          <a class="side-link" href="#publicacion">Ver ejemplo</a>
+        </nav>
+      </div>
+      <div class="hero-bottom wrap">
+        <p><strong>RUT · nombre · CVE</strong><span>Consulta pública</span></p>
+        <p><strong>CVE 2916629</strong><span>Publicación de ejemplo</span></p>
+      </div>
+    </section>
+
+    <section class="proof" id="publicacion" aria-labelledby="proof-title">
+      <div class="proof-grid wrap">
+        <div>
+          <p class="eyebrow">Del buscador a la fuente</p>
+          <h2 id="proof-title">Verifica cada publicación.</h2>
+          <p class="description">Consulta por RUT, nombre o CVE. Cada resultado te muestra su fecha, edición y enlace al documento oficial.</p>
+        </div>
+        <article class="record">
+          <div class="record-head">
+            <span>DIARIO OFICIAL · NORMAS GENERALES</span>
+            <time datetime="2026-12-09">09.12.2026</time>
+          </div>
+          <h3 class="record-title">
+            <a href="/do/buscador?q=2916629">Comunal de Pedro Aguirre Cerda ↗</a>
+          </h3>
+          <form action="/do/buscador" method="get">
+            <label for="cve">Prueba con un CVE público</label>
+            <div class="search">
+              <input id="cve" name="q" type="text" inputmode="numeric" maxlength="7" pattern="[0-9]{6,7}" value="2916629" required aria-describedby="cve-note">
+              <button type="submit">Buscar</button>
+            </div>
+            <p id="cve-note" style="margin:8px 0 0;color:#495c55;font-size:12px">Ingresa el número de publicación del Diario Oficial.</p>
+          </form>
+        </article>
+      </div>
+    </section>
+</div>
