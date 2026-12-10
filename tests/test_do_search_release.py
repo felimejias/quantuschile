@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 from pathlib import Path
@@ -141,6 +142,35 @@ class SearchRelease(unittest.TestCase):
         client.get("/do/estado-pago?token="+token)
         with sqlite3.connect(self.metrics) as db:
             self.assertEqual(dict(db.execute("SELECT event,total FROM funnel")),{"radar_click":1,"signup_active":1})
+        self.assertNotIn(self.k.encode(),self.metrics.read_bytes())
+
+    def test_legacy_checkout_requires_unique_preference_and_confirmed_payment(self):
+        app = self.app()
+        identifiable = "https://www.mercadopago.cl/checkout/v1/redirect?pref_id=123-a1234567-1234-1234-1234-123456789012"
+        shared = "https://mpago.la/shared"
+        self.assertFalse(route.remember_legacy_checkout(app, {
+            "registrado":False,"subscription_state":"pendiente_pago","checkout_url":shared
+        }))
+        with app.test_client() as client:
+            @app.post("/api/validar_suscripcion_previa")
+            def order():
+                return jsonify(registrado=False,subscription_state="pendiente_pago",checkout_url=identifiable)
+            client.post("/do/buscador/vigilar", data={"_csrf_token":"fixture"})
+            client.post("/api/validar_suscripcion_previa")
+        projection = self.root/"people.json"
+        subscriber = {"checkout_url":identifiable, "subscription_state":"activo",
+                      "payment_status":"pagado", "payment_confirmed":True,
+                      "payment_reference":"opaque-reference", "rut":self.k, "nombre":"test"}
+        subscriber["payment_confirmed_at"] = (datetime.now(timezone.utc)-timedelta(days=1)).isoformat()
+        projection.write_text(json.dumps([subscriber]))
+        self.assertEqual(route.reconcile_legacy(self.metrics,projection),0)
+        subscriber["payment_confirmed_at"] = datetime.now(timezone.utc).isoformat()
+        projection.write_text(json.dumps([subscriber]))
+        self.assertEqual(route.reconcile_legacy(self.metrics,projection),1)
+        self.assertEqual(route.reconcile_legacy(self.metrics,projection),0)
+        with sqlite3.connect(self.metrics) as db:
+            self.assertEqual(dict(db.execute("SELECT event,total FROM funnel")),{"radar_click":1,"signup_active":1})
+        self.assertNotIn(identifiable.encode(),self.metrics.read_bytes())
         self.assertNotIn(self.k.encode(),self.metrics.read_bytes())
 
     def test_delta_waits_for_expected_cves_and_is_idempotent(self):

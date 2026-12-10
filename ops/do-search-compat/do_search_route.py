@@ -7,7 +7,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 from flask import abort, jsonify, render_template, request, session, template_rendered
@@ -172,17 +172,24 @@ def read_coverage(db, manifest_path):
     return coverage
 
 
-def increment(app, event):
+def metrics_path(app):
+    return Path(app.config.get("DO_SEARCH_METRICS_DB", Path(app.root_path) / "data/.do-search-metrics/events.db"))
+
+
+def add_total(db, day, event):
     assert event in STAGES
-    path = Path(app.config.get("DO_SEARCH_METRICS_DB", Path(app.root_path) / "data/.do-search-metrics/events.db"))
+    db.execute("""CREATE TABLE IF NOT EXISTS funnel(
+        day TEXT NOT NULL, event TEXT NOT NULL, total INTEGER NOT NULL, PRIMARY KEY(day,event))""")
+    db.execute("""INSERT INTO funnel VALUES (?, ?, 1)
+        ON CONFLICT(day,event) DO UPDATE SET total=total+1""", (day, event))
+
+
+def increment(app, event):
+    path = metrics_path(app)
     try:
         path.parent.mkdir(mode=0o700, exist_ok=True)
         with closing(sqlite3.connect(path, timeout=0.15)) as db, db:
-            db.execute("""CREATE TABLE IF NOT EXISTS funnel(
-                day TEXT NOT NULL, event TEXT NOT NULL, total INTEGER NOT NULL, PRIMARY KEY(day,event))""")
-            db.execute("""INSERT INTO funnel VALUES (?, ?, 1)
-                ON CONFLICT(day,event) DO UPDATE SET total=total+1""",
-                (datetime.now(ZONE).date().isoformat(), event))
+            add_total(db, datetime.now(ZONE).date().isoformat(), event)
         return True
     except (OSError, sqlite3.Error):
         app.logger.warning("No se pudo actualizar el contador del buscador")
@@ -191,6 +198,76 @@ def increment(app, event):
 
 def order_fingerprint(value):
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def legacy_fingerprint(checkout):
+    if not isinstance(checkout, str):
+        return None
+    try:
+        parts = urlsplit(checkout)
+    except ValueError:
+        return None
+    if (parts.scheme != "https" or parts.netloc not in {"www.mercadopago.cl", "mercadopago.cl"}
+            or parts.path.rstrip("/") != "/checkout/v1/redirect"):
+        return None
+    ids = parse_qs(parts.query).get("pref_id", [])
+    if len(ids) != 1 or not re.fullmatch(r"[0-9]+-[0-9a-fA-F-]{24,64}", ids[0]):
+        return None
+    return order_fingerprint(ids[0])
+
+
+def remember_legacy_checkout(app, payload):
+    if payload.get("registrado") is not False or payload.get("subscription_state") != "pendiente_pago":
+        return False
+    digest = legacy_fingerprint(payload.get("checkout_url"))
+    if not digest:
+        return False
+    try:
+        path = metrics_path(app)
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        with closing(sqlite3.connect(path, timeout=0.2)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS pending_checkout (digest TEXT PRIMARY KEY, created_at REAL)")
+            db.execute("INSERT OR IGNORE INTO pending_checkout VALUES (?,?)", (digest, time.time()))
+        return True
+    except (OSError, sqlite3.Error):
+        app.logger.warning("No se pudo registrar la referencia anónima del Radar")
+        return False
+
+
+def reconcile_legacy(metrics, projection):
+    if not metrics.is_file() or not projection.is_file():
+        return 0
+    cutoff = time.time() - 7 * 86400
+    with closing(sqlite3.connect(metrics, timeout=5)) as db, db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='pending_checkout'").fetchone():
+            return 0
+        pending = dict(db.execute("SELECT digest,created_at FROM pending_checkout WHERE created_at>=?", (cutoff,)))
+        if not pending:
+            db.execute("DELETE FROM pending_checkout WHERE created_at<?", (cutoff,))
+            return 0
+        # Read the existing billing projection. Only the aggregate and an opaque checkout
+        # digest are ever written to the search metrics database.
+        people = json.loads(projection.read_text())
+        verified = {}
+        for person in people:
+            digest = legacy_fingerprint(person.get("checkout_url"))
+            if (digest not in pending or person.get("subscription_state") != "activo"
+                    or person.get("payment_status") != "pagado"
+                    or person.get("payment_confirmed") is not True or not person.get("payment_reference")):
+                continue
+            try:
+                paid_at = datetime.fromisoformat(person["payment_confirmed_at"])
+            except (KeyError, ValueError, TypeError):
+                continue
+            if paid_at.timestamp() >= pending[digest] - 1:
+                verified[digest] = paid_at.astimezone(ZONE).date().isoformat()
+        db.execute("DELETE FROM pending_checkout WHERE created_at<?", (cutoff,))
+        counted = 0
+        for digest, day in verified.items():
+            if db.execute("DELETE FROM pending_checkout WHERE digest=?", (digest,)).rowcount:
+                add_total(db, day, "signup_active")
+                counted += 1
+        return counted
 
 
 def register_do_search(app):
@@ -262,6 +339,8 @@ def register_do_search(app):
             token = payload.get("public_token")
             if isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
                 session[HANDOFF_KEY] = {**handoff, "order": order_fingerprint(token)}
+            elif remember_legacy_checkout(app, payload):
+                session.pop(HANDOFF_KEY, None)
         return response
 
     @template_rendered.connect_via(app)
