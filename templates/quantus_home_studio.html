@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="es-CL">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Quantus Chile SpA | Diario Oficial y radares</title>
+  <meta name="description" content="Consulta el Diario Oficial y explora los radares de Mercado Público, Marcas INAPI y Empleos Públicos de Quantus Chile.">
+  <meta name="robots" content="index, follow">
+  <meta name="facebook-domain-verification" content="dmx2smftab4o98glgrlp92wrgcbku7">
+  <link rel="canonical" href="https://www.quantuschile.cl/">
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='quantus-logo-clean.png') }}">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Quantus Chile SpA">
+  <meta property="og:title" content="Quantus Chile SpA | Diario Oficial y radares">
+  <meta property="og:description" content="Consulta publicaciones del Diario Oficial y configura alertas, o explora los radares de Quantus.">
+  <meta property="og:url" content="https://www.quantuschile.cl/">
+  <meta property="og:image" content="https://www.quantuschile.cl/static/quantus-logo-clean.png">
+  <meta property="og:locale" content="es_CL">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Quantus Chile SpA | Diario Oficial y radares">
+  <link rel="preload" as="image" href="{{ url_for('static', filename='quantus-home-radar-bb04b765735e.webp') }}">
+  <style>
+    :root {
+      --ink: #080b0c;
+      --ink-raised: #101617;
+      --white: #f6f6f0;
+      --muted: #b9c4c0;
+      --mint: #afddcd;
+      --dark-line: #35443f;
+      --paper: #f1f1eb;
+      --print: #14221e;
+      --print-muted: #495c55;
+      --paper-line: #b9c8be;
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--ink);
+      color: var(--white);
+      font-family: "Avenir Next", Avenir, system-ui, -apple-system, sans-serif;
+      font-size: 16px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    a:focus-visible, input:focus-visible, button:focus-visible {
+      outline: 2px solid #74bbab;
+      outline-offset: 4px;
+    }
+    .skip {
+      position: fixed;
+      top: -90px;
+      left: 24px;
+      z-index: 5;
+      padding: 12px 16px;
+      background: #fff;
+      color: #111;
+    }
+    .skip:focus { top: 12px; }
+    .wrap { width: min(1288px, calc(100% - 104px)); margin-inline: auto; }
+
+    .header { position: relative; z-index: 3; background: var(--ink); }
+    .header-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 76px;
+      gap: 30px;
+      border-bottom: 1px solid var(--dark-line);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -.065em;
+      white-space: nowrap;
+    }
+    .brand svg { width: 25px; height: 25px; color: var(--mint); }
+    .brand small {
+      margin-left: 1px;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: .03em;
+    }
+    .links { display: flex; align-items: center; gap: 28px; }
+    .links a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .links .nav-cta { color: var(--white); }
+    .links a:hover, .footer a:hover { color: var(--mint); }
+
+    .hero {
+      isolation: isolate;
+      container-type: inline-size;
+      position: relative;
+      overflow: hidden;
+      min-height: max(695px, calc(100svh - 76px));
+      background: #090c0d;
+    }
+    .hero::before {
+      position: absolute;
+      z-index: -2;
+      inset: -18% 0 0;
+      background: radial-gradient(ellipse 58% 75% at 51% 18%, #27322f 0%, #18211f 30%, #0c1211 61%, #090c0d 84%);
+      content: "";
+    }
+    .hero::after {
+      position: absolute;
+      z-index: -1;
+      inset: 0;
+      pointer-events: none;
+      opacity: .19;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 130 130' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.94' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' opacity='.28' filter='url(%23n)'/%3E%3C/svg%3E");
+      mix-blend-mode: soft-light;
+      content: "";
+    }
+    .hero-top, .hero-bottom {
+      position: absolute;
+      z-index: 3;
+      right: 0;
+      left: 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: start;
+      gap: 18px;
+    }
+    .hero-top { top: 31px; }
+    .hero-bottom { bottom: 27px; align-items: end; }
+    .hero-top p, .hero-bottom p {
+      display: grid;
+      gap: 4px;
+      margin: 0;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 550;
+      letter-spacing: .065em;
+    }
+    .hero-top p:first-child, .hero-bottom p:first-child { text-align: left; }
+    .hero-top p:last-child, .hero-bottom p:last-child { text-align: right; }
+    .hero-top strong, .hero-bottom strong { color: var(--white); font-weight: 680; }
+    .banner {
+      position: absolute;
+      top: 46%;
+      right: 0;
+      left: 0;
+      margin: 0;
+      transform: translateY(-50%);
+      color: var(--white);
+      text-align: center;
+      white-space: nowrap;
+      font-size: min(16.1cqw, 229px);
+      font-weight: 750;
+      line-height: .87;
+      letter-spacing: -.047em;
+      text-indent: -.047em;
+    }
+    .device {
+      position: absolute;
+      z-index: 2;
+      top: 44%;
+      left: 50%;
+      width: min(36cqw, 66svh, 585px);
+      min-width: 345px;
+      transform: translate(-50%, -50%);
+      margin: 0;
+      pointer-events: none;
+    }
+    .device::before {
+      position: absolute;
+      z-index: -1;
+      inset: 72% 6% -3% 12%;
+      background: #010302c9;
+      border-radius: 50%;
+      filter: blur(32px);
+      transform: skewX(-11deg);
+      content: "";
+    }
+    .device img {
+      display: block;
+      width: 100%;
+      height: auto;
+      filter: drop-shadow(12px 22px 18px #0008);
+      animation: drift 12s ease-in-out infinite;
+    }
+    @keyframes drift {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-9px); }
+    }
+    .hero-action {
+      position: absolute;
+      z-index: 3;
+      right: 0;
+      bottom: 85px;
+      left: 0;
+      display: grid;
+      justify-items: center;
+      gap: 16px;
+      padding-inline: 18px;
+      text-align: center;
+    }
+    .hero-action > p {
+      margin: 0;
+      color: var(--white);
+      font-size: clamp(16px, 1.55vw, 23px);
+      font-weight: 600;
+      letter-spacing: -.035em;
+    }
+    .dock {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 5px;
+      border: 1px solid #687970;
+      border-radius: 50px;
+      background: #232e299e;
+      backdrop-filter: blur(16px);
+      box-shadow: 0 12px 40px #0004, inset 0 1px 0 #fff2;
+    }
+    .dock a {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      min-height: 44px;
+      padding: 0 17px;
+      border-radius: 40px;
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .dock .main-link { background: #e4ede7; color: #16221c; }
+    .dock .main-link:hover { background: var(--mint); }
+    .dock .side-link:hover { color: var(--mint); }
+
+    .proof {
+      color-scheme: light;
+      background: var(--paper);
+      color: var(--print);
+      padding: clamp(64px, 8vw, 125px) 0;
+      scroll-margin-top: 18px;
+    }
+    .proof-grid {
+      display: grid;
+      grid-template-columns: 1fr .88fr;
+      gap: clamp(32px, 7.6vw, 110px);
+      align-items: center;
+    }
+    .eyebrow {
+      margin: 0 0 16px;
+      color: var(--print-muted);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: .09em;
+      text-transform: uppercase;
+    }
+    .proof h2, .radars h2 {
+      margin: 0;
+      font-size: clamp(2.6rem, 5.2vw, 5.2rem);
+      line-height: .99;
+      font-weight: 700;
+      letter-spacing: -.046em;
+    }
+    .proof .description {
+      max-width: 31em;
+      margin: 24px 0 0;
+      color: var(--print-muted);
+      font-size: 17px;
+      line-height: 1.65;
+    }
+    .record { min-width: 0; border-top: 2px solid #25483c; }
+    .record-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 5px 20px;
+      padding: 17px 0;
+      border-bottom: 1px solid var(--paper-line);
+      font-size: 13px;
+      font-weight: 650;
+      color: var(--print-muted);
+    }
+    .record-title {
+      margin: 22px 0 12px;
+      color: var(--print);
+      font-size: clamp(1.42rem, 2.2vw, 2rem);
+      font-weight: 690;
+      line-height: 1.13;
+      letter-spacing: -.05em;
+    }
+    .record-title a:hover { text-decoration: underline; text-underline-offset: .2em; }
+    .record form { margin-top: 22px; }
+    .record label { display: block; margin-bottom: 7px; font-weight: 650; font-size: 13px; }
+    .search { display: flex; gap: 7px; }
+    .search input {
+      width: 100%;
+      min-width: 0;
+      min-height: 48px;
+      padding: 0 12px;
+      border: 1px solid #91a59b;
+      border-radius: 5px;
+      background: #fafbf7;
+      color: var(--print);
+      font: inherit;
+      font-variant-numeric: tabular-nums;
+    }
+    .search button {
+      min-height: 48px;
+      padding: 0 15px;
+      border: 0;
+      border-radius: 5px;
+      background: #193a30;
+      color: #fff;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .search button:hover { background: #2d5348; }
+
+    .radars {
+      padding: clamp(61px, 8vw, 119px) 0 clamp(61px, 7vw, 95px);
+      scroll-margin-top: 10px;
+    }
+    .radars h2 { margin-bottom: clamp(24px, 4vw, 42px); }
+    .radar-list {
+      margin: 0;
+      padding: 0;
+      border-top: 1px solid var(--dark-line);
+      list-style: none;
+    }
+    .radar-list li { border-bottom: 1px solid var(--dark-line); }
+    .radar-list a {
+      display: grid;
+      grid-template-columns: minmax(0, .85fr) minmax(0,1.4fr) auto;
+      align-items: center;
+      gap: 18px;
+      min-height: 78px;
+      padding: 12px 0;
+    }
+    .radar-list a:hover .row-title { color: var(--mint); }
+    .row-title { font-size: clamp(1.1rem, 2.1vw, 1.48rem); font-weight: 670; letter-spacing: -.04em; }
+    .row-text { color: var(--muted); font-size: 14px; }
+    .row-arrow { color: var(--mint); padding: 4px; }
+
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      min-height: 104px;
+      gap: 16px 24px;
+      padding-block: 24px;
+      border-top: 1px solid var(--dark-line);
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .footer nav { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
+    .footer nav a { display: inline-flex; align-items: center; min-height: 44px; }
+
+    @media (max-width: 1000px) {
+      .wrap { width: calc(100% - 64px); }
+      .hero { min-height: max(640px, calc(86svh - 76px)); }
+      .device { width: min(52cqw, 55svh); }
+      .hero-action { bottom: 83px; }
+    }
+
+    @media (max-width: 630px) {
+      .wrap { width: calc(100% - 38px); }
+      .header-inner { min-height: 62px; gap: 10px; }
+      .brand { gap: 7px; font-size: 19px; }
+      .brand svg { width: 21px; height: 21px; }
+      .brand small { display: none; }
+      .links { gap: 12px; }
+      .links a { font-size: 12px; white-space: nowrap; }
+      .links .full { display: none; }
+      .hero { min-height: max(597px, calc(100svh - 62px)); }
+      .hero-top { top: 21px; }
+      .hero-top p, .hero-bottom p { font-size: 10px; letter-spacing: 0; }
+      .hero-bottom { bottom: 20px; }
+      .hero-bottom span { display: none; }
+      .banner { top: 43%; font-size: 17.5cqw; }
+      .device { top: 40%; width: min(77cqw, 46svh); min-width: 0; }
+      .hero-action { bottom: 80px; gap: 10px; }
+      .hero-action > p { font-size: 18px; }
+      .dock a { padding-inline: 12px; font-size: 12px; }
+      .proof-grid { grid-template-columns: 1fr; gap: 36px; }
+      .proof h2, .radars h2 { font-size: clamp(2.7rem, 11vw, 4.4rem); }
+      .proof .description { font-size: 15px; }
+      .radar-list a { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; padding-block: 14px; }
+      .row-text { grid-row: 2; font-size: 13px; }
+      .row-arrow { grid-column: 2; grid-row: 1 / span 2; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .device img { animation: none; }
+    }
+
+
+    .quantus-studio-home .quantus-legal-footer {
+      display: block; min-height: 0; color: var(--muted) !important;
+    }
+    .quantus-studio-home .quantus-legal-footer a { color: var(--mint) !important; }
+    #quantus-cookie-banner[hidden] { display: none; }
+    #quantus-cookie-banner:not([hidden]) {
+      display: grid; gap: 11px; position: fixed; z-index: 8;
+      right: 20px; bottom: 20px; width: min(410px, calc(100% - 40px));
+      min-width: 0; padding: 13px 15px; color: var(--white);
+      background: #111c19; border: 1px solid #576d64;
+      border-radius: 12px; box-shadow: 0 14px 40px #0007;
+    }
+    .quantus-cookie-copy { display: grid; gap: 3px; font-size: 13px; line-height: 1.4; }
+    .quantus-cookie-copy span { color: var(--muted); }
+    .quantus-cookie-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+    .quantus-cookie-actions a, .quantus-cookie-actions button {
+      display: inline-flex; align-items: center; min-height: 44px; padding: 7px 9px;
+      border: 1px solid #677e74; border-radius: 5px; background: #172722; color: var(--white);
+      font: inherit; font-size: 12px; font-weight: 650; cursor: pointer;
+    }
+    .quantus-cookie-actions button[data-cookie-action="accept"] { background: var(--mint); color: #13221b; }
+    @media (max-width: 760px) {
+      #quantus-cookie-banner:not([hidden]) { right: 10px; bottom: 10px; width: calc(100% - 20px); }
+      .quantus-studio-home:has(#quantus-cookie-banner:not([hidden])) .hero-action { bottom: 211px; }
+      .quantus-studio-home:has(#quantus-cookie-banner:not([hidden])) .hero-bottom { visibility: hidden; }
+      .quantus-studio-home:has(#quantus-cookie-banner:not([hidden])) .device { top: 37%; width: min(72cqw, 38svh); }
+    }
+    @media (max-width: 390px) and (max-height: 720px) {
+      .quantus-studio-home:has(#quantus-cookie-banner:not([hidden])) .device { top: 34%; width: min(63cqw, 34svh); }
+    }
+    @media (max-width: 360px) {
+      #quantus-cookie-banner:not([hidden]) { padding-inline: 11px; }
+      .quantus-cookie-actions a, .quantus-cookie-actions button { padding-inline: 6px; }
+    }
+  </style>
+</head>
+<body class="quantus-studio-home">
+  <a class="skip" href="#inicio">Ir al contenido</a>
+  <header class="header">
+    <div class="header-inner wrap">
+      <a class="brand" href="#inicio" aria-label="Quantus Chile, inicio">
+        <svg viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <path d="M3 22 12.5 5 19 16.5M9.5 22 18 7 25 22H9.5Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>
+        </svg>
+        <span>Quantus</span><small>CHILE</small>
+      </a>
+      <nav class="links" aria-label="Navegación principal">
+        <a class="full" href="#publicacion">Cómo funciona</a>
+        <a href="#radares">Radares</a>
+        <a class="nav-cta" href="/do#planes">Ver planes ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="inicio">
+    <section class="hero" aria-labelledby="quantus-title">
+      <div class="hero-top wrap">
+        <p><strong>Diario Oficial</strong><span>Radar de Quantus Chile</span></p>
+        <p><strong>Edición 44619</strong><span>09 diciembre 2026</span></p>
+      </div>
+      <h1 class="banner" id="quantus-title">QUANTUS</h1>
+      <figure class="device">
+        <img src="{{ url_for('static', filename='quantus-home-radar-bb04b765735e.webp') }}" width="1200" height="1460" fetchpriority="high" decoding="async"
+             alt="Consulta de Quantus para el CVE 2916629, Comunal de Pedro Aguirre Cerda.">
+      </figure>
+      <div class="hero-action">
+        <p>Publicaciones del Diario Oficial, a la vista.</p>
+        <nav class="dock" aria-label="Acciones del buscador">
+          <a class="main-link" href="/do/buscador">Abrir buscador <span aria-hidden="true">↗</span></a>
+          <a class="side-link" href="#publicacion">Ver ejemplo</a>
+        </nav>
+      </div>
+      <div class="hero-bottom wrap">
+        <p><strong>RUT · nombre · CVE</strong><span>Consulta pública</span></p>
+        <p><strong>CVE 2916629</strong><span>Publicación de ejemplo</span></p>
+      </div>
+    </section>
+
+    <section class="proof" id="publicacion" aria-labelledby="proof-title">
+      <div class="proof-grid wrap">
+        <div>
+          <p class="eyebrow">Del buscador a la fuente</p>
+          <h2 id="proof-title">Verifica cada publicación.</h2>
+          <p class="description">Consulta por RUT, nombre o CVE. Cada resultado te muestra su fecha, edición y enlace al documento oficial.</p>
+        </div>
+        <article class="record">
+          <div class="record-head">
+            <span>DIARIO OFICIAL · NORMAS GENERALES</span>
+            <time datetime="2026-12-09">09.12.2026</time>
+          </div>
+          <h3 class="record-title">
+            <a href="/do/buscador?q=2916629">Comunal de Pedro Aguirre Cerda ↗</a>
+          </h3>
+          <form action="/do/buscador" method="get">
+            <label for="cve">Prueba con un CVE público</label>
+            <div class="search">
+              <input id="cve" name="q" type="text" inputmode="numeric" maxlength="7" pattern="[0-9]{6,7}" value="2916629" required aria-describedby="cve-note">
+              <button type="submit">Buscar</button>
+            </div>
+            <p id="cve-note" style="margin:8px 0 0;color:#495c55;font-size:12px">Ingresa el número de publicación del Diario Oficial.</p>
+          </form>
+        </article>
+      </div>
+    </section>
+
+    <section class="radars wrap" id="radares" aria-labelledby="radars-title">
+      <h2 id="radars-title">Radares de Quantus</h2>
+      <ul class="radar-list">
+        <li><a href="/do"><span class="row-title">Diario Oficial</span><span class="row-text">Consulta publicaciones y configura alertas para un RUT.</span><span class="row-arrow" aria-hidden="true">↗</span></a></li>
+        <li><a href="/licitaciones"><span class="row-title">Mercado Público</span><span class="row-text">Encuentra licitaciones relacionadas con tu empresa.</span><span class="row-arrow" aria-hidden="true">↗</span></a></li>
+        <li><a href="/marcas"><span class="row-title">Marcas INAPI</span><span class="row-text">Consulta y sigue solicitudes de marca.</span><span class="row-arrow" aria-hidden="true">↗</span></a></li>
+        <li><a href="/empleos-publicos"><span class="row-title">Empleos públicos</span><span class="row-text">Revisa convocatorias del Estado.</span><span class="row-arrow" aria-hidden="true">↗</span></a></li>
+      </ul>
+    </section>
+  </main>
+  <div class="studio-footer-nav footer wrap">
+    <strong>Quantus Chile</strong>
+    <nav aria-label="Enlaces de pie de página">
+      <a href="/quantus-intelligence">Todos los servicios ↗</a>
+      <a href="/do/buscador">Buscador público ↗</a>
+    </nav>
+  </div>
+  {% include "partials/legal_footer.html" %}
+</body>
+</html>
