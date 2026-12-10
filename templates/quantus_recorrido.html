@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="es-CL">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quantus Chile | PREATOR, radares y gestión empresarial</title>
+  <meta name="description" content="Explora PREATOR, Diario Oficial, Mercado Público, Marcas INAPI y las herramientas de gestión empresarial de Quantus Chile.">
+  <meta name="robots" content="index, follow">
+  <meta name="facebook-domain-verification" content="dmx2smftab4o98glgrlp92wrgcbku7">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Quantus Chile SpA">
+  <meta property="og:title" content="Quantus Chile | PREATOR, radares y gestión empresarial">
+  <meta property="og:description" content="Inteligencia jurídica, vigilancia de fuentes públicas y software de gestión para Chile.">
+  <meta property="og:url" content="https://www.quantuschile.cl/">
+  <meta property="og:image" content="https://www.quantuschile.cl/static/quantus-logo-clean.png">
+  <meta property="og:locale" content="es_CL">
+  <link rel="canonical" href="https://www.quantuschile.cl/">
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='quantus-logo-clean.png') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='quantus-recorrido.css') }}?v=20261210a">
+  <script defer src="{{ url_for('static', filename='quantus-recorrido.js') }}?v=20261210a"></script>
+</head>
+<body>
+  {% import 'partials/quantus_recorrido_data.html' as data %}
+  {% set facts = data.recorrido %}
+  <a class="qt-skip" href="#contenido">Ir al contenido</a>
+  <header class="qt-header">
+    <nav class="qt-nav" aria-label="Navegación principal">
+      <a class="qt-brand" href="/" aria-label="Quantus Chile · Inicio">
+        <img src="{{ url_for('static', filename='quantus-logo-clean.png') }}" alt="" width="34" height="34"> Quantus Chile
+      </a>
+      <div class="qt-nav-links">
+        <a href="#preator">PREATOR</a>
+        <details class="qt-menu">
+          <summary>Productos</summary>
+          <div class="qt-menu-panel">
+            {% for product in facts.products %}
+            <a href="#{{ product.id }}">{{ product.name }}</a>
+            {% endfor %}
+            <a href="#productos">Ver índice de productos</a>
+          </div>
+        </details>
+        <a href="/como-funciona">Cómo funciona</a>
+        <a href="/contacto">Contacto</a>
+      </div>
+      <a class="qt-button" href="/punto-de-venta/acceso">Acceso clientes</a>
+    </nav>
+  </header>
+  <main id="contenido">
+    <div class="qt-walk">
+      <div class="qt-stage" aria-hidden="true">
+        <canvas class="qt-glow"></canvas>
+        <div class="qt-device">
+          <div class="qt-screen">
+            {% for product in facts.products %}
+            <div class="qt-screen-card{% if loop.first %} is-current{% endif %}" data-screen="{{ product.id }}">
+              <div><b>{{ product.name }}</b><p>Quantus Chile</p></div>
+              {% if product.src %}
+              <img src="{{ url_for('static', filename=product.src) }}" alt="" decoding="async" loading="{{ 'eager' if loop.first else 'lazy' }}">
+              {% else %}
+              <div class="qt-screen-switch">
+                {% for label in product.proof %}<span>{{ label }}</span>{% endfor %}
+              </div>
+              {% endif %}
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+        <p class="qt-preview-caption">Soluciones<br>Quantus Chile</p>
+      </div>
+      <div class="qt-chapters">
+        {% for product in facts.products %}
+        <section class="qt-chapter" id="{{ product.id }}" aria-labelledby="{{ product.id }}-title">
+          <div class="qt-chapter__content">
+            <p class="qt-kicker">{{ product.name }}</p>
+            {% if loop.first %}
+            <h1 id="{{ product.id }}-title">{{ product.title }} <span class="qt-heading-soft">{{ product.second }}</span></h1>
+            {% else %}
+            <h2 id="{{ product.id }}-title">{{ product.title }} <span class="qt-heading-soft">{{ product.second }}</span></h2>
+            {% endif %}
+            <p class="qt-lead">{{ product.desc }}</p>
+            <div class="qt-actions">
+              <a class="qt-button{% if loop.first %} qt-button--primary{% endif %}" href="{{ product.href }}">{{ product.cta }} <span aria-hidden="true">↗</span></a>
+              {% if loop.first %}<a class="qt-button" href="#diario-oficial">Ver el recorrido <span aria-hidden="true">↓</span></a>{% endif %}
+            </div>
+            {% if loop.first %}
+            <figure class="qt-stats">
+              <strong class="qt-count"><span class="qt-sr">{{ facts.legal_total_text }}</span><span data-count="{{ facts.legal_total }}" aria-hidden="true">{{ facts.legal_total_text }}</span></strong>
+              <p class="qt-stats-name">fallos y sentencias en cuatro fuentes</p>
+              <ul class="qt-rows">
+                {% for label, value, pct in facts.legal_rows %}
+                <li class="qt-row"><span>{{ label }}</span><b>{{ value }}</b><span class="qt-meter" aria-hidden="true"><i style="--pct:{{ pct }}%"></i></span></li>
+                {% endfor %}
+              </ul>
+              <figcaption>Corpus PREATOR · <time datetime="{{ facts.legal_date }}">10 dic 2026</time></figcaption>
+            </figure>
+            {% elif product.id == 'diario-oficial' %}
+            <figure class="qt-stats">
+              <strong class="qt-count"><span class="qt-sr">{{ facts.daily_total_text }}</span><span data-count="{{ facts.daily_total }}" aria-hidden="true">{{ facts.daily_total_text }}</span></strong>
+              <p class="qt-stats-name">publicaciones en 30 días</p>
+              <div class="qt-daily" aria-hidden="true">
+                {% for date, value, pct in facts.daily_rows %}
+                <i style="--pct:{{ pct }}%" title="{{ date }} · {{ value }}"></i>
+                {% endfor %}
+              </div>
+              <ul class="qt-sr" aria-label="Publicaciones por día">
+                {% for date, value, pct in facts.daily_rows %}
+                <li>{{ date }} · {{ value }} publicaciones</li>
+                {% endfor %}
+              </ul>
+              <figcaption><span>{{ facts.daily_start }}–{{ facts.daily_end }}</span><span>Edición {{ facts.daily_edition }}</span></figcaption>
+            </figure>
+            {% else %}
+            <ul class="qt-proof" aria-label="Qué puedes explorar">
+              {% for label in product.proof %}<li>{{ label }}</li>{% endfor %}
+            </ul>
+            {% endif %}
+          </div>
+        </section>
+        {% endfor %}
+      </div>
+    </div>
+    <section id="productos" class="qt-product-list" aria-labelledby="productos-titulo">
+      <h2 id="productos-titulo">Soluciones Quantus Chile</h2>
+      <div class="qt-index">
+        {% for product in facts.products %}
+        <a href="{{ product.href }}">{{ product.name }} <span aria-hidden="true">↗</span></a>
+        {% endfor %}
+      </div>
+      <nav class="qt-links" aria-label="Sobre Quantus">
+        <a href="/blog">Blog y guías</a>
+        <a href="/quienes-somos">Quiénes somos</a>
+        <a href="/seguridad-confianza">Seguridad y confianza</a>
+        <a href="/contacto">Contacto</a>
+      </nav>
+    </section>
+  </main>
+  {% include 'partials/legal_footer.html' %}
+</body>
+</html>

@@ -1,0 +1,366 @@
+{# Agregados públicos de PREATOR y del buscador del Diario Oficial. Corte: 2026-12-10. #}
+{% set recorrido = {
+  "products": [
+    {
+      "id": "preator",
+      "name": "PREATOR",
+      "title": "Investiga el derecho.",
+      "second": "Fundamenta con fallos.",
+      "desc": "Busca jurisprudencia chilena, consulta sentencias y revisa el texto que sustenta tus argumentos.",
+      "href": "/preator",
+      "cta": "Solicitar prueba de 15 días",
+      "proof": [
+        "Jurisprudencia chilena",
+        "Consulta de fallos",
+        "Análisis de sentencias"
+      ],
+      "src": "qt-tribunal.webp"
+    },
+    {
+      "id": "diario-oficial",
+      "name": "Radar Diario Oficial",
+      "title": "Sigue las publicaciones.",
+      "second": "Llega al documento oficial.",
+      "desc": "Consulta por RUT, nombre o CVE. Encuentra la edición, la fecha y el enlace a la publicación original.",
+      "href": "/do",
+      "cta": "Explorar Diario Oficial",
+      "proof": [
+        "Buscar por CVE",
+        "Consultar edición",
+        "Abrir publicación oficial"
+      ],
+      "src": "qt-diario.webp"
+    },
+    {
+      "id": "mercado-publico",
+      "name": "Radar Mercado Público",
+      "title": "Encuentra oportunidades",
+      "second": "para venderle al Estado.",
+      "desc": "Explora licitaciones y compras ágiles relacionadas con los productos o servicios de tu empresa.",
+      "href": "/licitaciones",
+      "cta": "Explorar licitaciones",
+      "proof": [
+        "Rubro de tu empresa",
+        "Licitaciones",
+        "Compra Ágil"
+      ],
+      "src": none
+    },
+    {
+      "id": "marcas",
+      "name": "Custodia de Marcas INAPI",
+      "title": "Vigila las solicitudes",
+      "second": "similares a tu marca.",
+      "desc": "Monitorea nuevas solicitudes de registro para revisar posibles conflictos a tiempo.",
+      "href": "/inapi",
+      "cta": "Explorar vigilancia de marcas",
+      "proof": [
+        "Marca a vigilar",
+        "Similitud del nombre",
+        "Solicitud de registro"
+      ],
+      "src": none
+    },
+    {
+      "id": "remates",
+      "name": "Radar Remates Judiciales",
+      "title": "Encuentra remates",
+      "second": "y revisa sus condiciones.",
+      "desc": "Explora oportunidades de inmuebles y vehículos para evaluar qué remates te interesan.",
+      "href": "/remates",
+      "cta": "Explorar remates",
+      "proof": [
+        "Inmueble o vehículo",
+        "Condiciones del remate",
+        "Oportunidades de subasta"
+      ],
+      "src": none
+    },
+    {
+      "id": "empleos",
+      "name": "Radar Empleos Públicos",
+      "title": "Encuentra tu próxima",
+      "second": "convocatoria pública.",
+      "desc": "Explora empleos del Estado y consulta los requisitos de cada convocatoria.",
+      "href": "/empleos-publicos",
+      "cta": "Explorar empleos públicos",
+      "proof": [
+        "Convocatorias",
+        "Requisitos del cargo",
+        "Fecha de cierre"
+      ],
+      "src": none
+    },
+    {
+      "id": "pos",
+      "name": "Quantus POS",
+      "title": "Gestiona caja e inventario",
+      "second": "desde la web.",
+      "desc": "Registra ventas, revisa existencias y consulta los indicadores de tu comercio.",
+      "href": "/punto-de-venta",
+      "cta": "Conocer Quantus POS",
+      "proof": [
+        "Ventas",
+        "Inventario",
+        "Indicadores"
+      ],
+      "src": "qt-caja.webp"
+    },
+    {
+      "id": "flota",
+      "name": "Quantus Flota & Taller",
+      "title": "Planifica mantenciones",
+      "second": "y revisa tu flota.",
+      "desc": "Lleva la hoja de vida de cada vehículo y organiza sus mantenciones preventivas.",
+      "href": "/flota",
+      "cta": "Abrir Quantus Flota",
+      "proof": [
+        "Hoja de vida",
+        "Kilometraje",
+        "Mantención preventiva"
+      ],
+      "src": none
+    },
+    {
+      "id": "cumplimiento",
+      "name": "Protección de Datos y ARCOP",
+      "title": "Organiza el cumplimiento",
+      "second": "de la Ley 21.719.",
+      "desc": "Revisa el diagnóstico y conoce las herramientas para gestionar solicitudes de derechos sobre datos personales.",
+      "href": "/checklist-ley-21719",
+      "cta": "Abrir diagnóstico",
+      "proof": [
+        "Diagnóstico",
+        "Gestión de solicitudes",
+        "Plazos"
+      ],
+      "src": none
+    },
+    {
+      "id": "crm",
+      "name": "CRM WhatsApp con IA",
+      "title": "Conecta ventas",
+      "second": "y atención al cliente.",
+      "desc": "Integra WhatsApp con un CRM y organiza el seguimiento de conversaciones de tu empresa.",
+      "href": "/contacto",
+      "cta": "Consultar por CRM",
+      "proof": [
+        "WhatsApp",
+        "Seguimiento de clientes",
+        "Atención y ventas"
+      ],
+      "src": none
+    },
+    {
+      "id": "gestion-escolar",
+      "name": "Gestión Escolar",
+      "title": "Explora la gestión escolar",
+      "second": "desde un solo portal.",
+      "desc": "Revisa la demostración y conoce el entorno de gestión para establecimientos educacionales.",
+      "href": "/static/demos/gestion-escolar.html",
+      "cta": "Abrir demostración",
+      "proof": [
+        "Gestión Escolar",
+        "Demostración web"
+      ],
+      "src": none
+    },
+    {
+      "id": "diseno-web",
+      "name": "Diseño Web",
+      "title": "Dale a tu negocio",
+      "second": "una presencia digital.",
+      "desc": "Conoce el servicio de diseño web de Quantus para empresas y profesionales.",
+      "href": "/diseno-web",
+      "cta": "Conocer Diseño Web",
+      "proof": [
+        "Diseño web",
+        "Versión móvil",
+        "Presencia digital"
+      ],
+      "src": none
+    }
+  ],
+  "legal_total": 2270399,
+  "legal_total_text": "2.270.399",
+  "legal_date": "2026-12-10",
+  "legal_rows": [
+    [
+      "Cortes de Apelaciones",
+      "1.936.062",
+      100.0
+    ],
+    [
+      "Corte Suprema",
+      "316.723",
+      16.359
+    ],
+    [
+      "Tribunal Constitucional",
+      "17.396",
+      0.899
+    ],
+    [
+      "Tribunal de Libre Competencia",
+      "218",
+      0.011
+    ]
+  ],
+  "daily_total": 15688,
+  "daily_total_text": "15.688",
+  "daily_start": "10/11/2026",
+  "daily_end": "09/12/2026",
+  "daily_edition": "44619",
+  "daily_rows": [
+    [
+      "10/11/2026",
+      "129",
+      4.996
+    ],
+    [
+      "11/11/2026",
+      "332",
+      12.858
+    ],
+    [
+      "12/11/2026",
+      "319",
+      12.355
+    ],
+    [
+      "13/11/2026",
+      "1.330",
+      51.51
+    ],
+    [
+      "14/11/2026",
+      "189",
+      7.32
+    ],
+    [
+      "15/11/2026",
+      "0",
+      0.0
+    ],
+    [
+      "16/11/2026",
+      "2.162",
+      83.734
+    ],
+    [
+      "17/11/2026",
+      "142",
+      5.5
+    ],
+    [
+      "18/11/2026",
+      "320",
+      12.393
+    ],
+    [
+      "19/11/2026",
+      "313",
+      12.122
+    ],
+    [
+      "20/11/2026",
+      "1.199",
+      46.437
+    ],
+    [
+      "21/11/2026",
+      "207",
+      8.017
+    ],
+    [
+      "22/11/2026",
+      "0",
+      0.0
+    ],
+    [
+      "23/11/2026",
+      "530",
+      20.527
+    ],
+    [
+      "24/11/2026",
+      "137",
+      5.306
+    ],
+    [
+      "25/11/2026",
+      "339",
+      13.129
+    ],
+    [
+      "26/11/2026",
+      "392",
+      15.182
+    ],
+    [
+      "27/11/2026",
+      "1.613",
+      62.471
+    ],
+    [
+      "28/11/2026",
+      "256",
+      9.915
+    ],
+    [
+      "29/11/2026",
+      "0",
+      0.0
+    ],
+    [
+      "30/11/2026",
+      "521",
+      20.178
+    ],
+    [
+      "01/12/2026",
+      "2.582",
+      100.0
+    ],
+    [
+      "02/12/2026",
+      "295",
+      11.425
+    ],
+    [
+      "03/12/2026",
+      "273",
+      10.573
+    ],
+    [
+      "04/12/2026",
+      "1.341",
+      51.936
+    ],
+    [
+      "05/12/2026",
+      "242",
+      9.373
+    ],
+    [
+      "06/12/2026",
+      "0",
+      0.0
+    ],
+    [
+      "07/12/2026",
+      "350",
+      13.555
+    ],
+    [
+      "08/12/2026",
+      "0",
+      0.0
+    ],
+    [
+      "09/12/2026",
+      "175",
+      6.778
+    ]
+  ]
+} %}
