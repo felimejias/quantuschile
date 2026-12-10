@@ -755,11 +755,17 @@
   </style>
   {% if use_do_studio %}
   <link rel="stylesheet" href="{{ url_for('static', filename='quantus-do-studio.css') }}?v=20261210c">
+  <link rel="stylesheet" href="{{ url_for('static', filename='quantus-do-glass-nav.css') }}?v=20261210">
+  <script src="{{ url_for('static', filename='quantus-do-glass-nav.js') }}?v=20261210" defer></script>
   <link rel="preload" as="image" href="{{ url_for('static', filename='quantus-do-radar-b0459fee5e2b.webp') }}">
   {% endif %}
 </head>
 <body{% if use_do_studio %} class="quantus-do-redesign"{% endif %}>
+  {% if use_do_studio %}
+  {% include "partials/do_studio_nav.html" %}
+  {% else %}
   {% include "partials/nav_header.html" %}
+  {% endif %}
 
   <main>
     {% if use_do_studio %}

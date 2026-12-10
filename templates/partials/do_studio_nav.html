@@ -1,0 +1,60 @@
+<header class="qd-nav-shell">
+  <nav class="qd-nav" aria-label="Navegación principal">
+    <a class="qd-brand" href="/" aria-label="Quantus Chile, inicio">
+      <img src="{{ url_for('static', filename='quantus-logo-clean.png') }}" width="31" height="31" alt="">
+      <span>Quantus<span class="qd-brand-country"> Chile</span></span>
+    </a>
+    <div class="qd-primary">
+      <a class="qd-current" href="/do" aria-current="page">Diario Oficial</a>
+      <a class="qd-search" href="/do/buscador">Buscador</a>
+      <a class="qd-plans" href="#planes">Ver planes</a>
+    </div>
+    <div class="qd-actions">
+      <details class="qd-disclosure">
+        <summary>Explorar
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </summary>
+        <div class="qd-panel">
+          <div class="qd-group qd-mobile">
+            <h2>Diario Oficial</h2>
+            <a href="/do/buscador">Abrir buscador</a>
+            <a href="#planes">Ver planes</a>
+            <a href="/punto-de-venta/acceso">Acceso clientes</a>
+          </div>
+          <div class="qd-group">
+            <h2>Radares</h2>
+            <a href="/licitaciones">Mercado Público</a>
+            <a href="/inapi">Marcas INAPI</a>
+            <a href="/remates">Remates judiciales</a>
+            <a href="/empleos-publicos">Empleos públicos</a>
+            <a href="/checklist-ley-21719">Privacidad y Ley 21.719</a>
+          </div>
+          <div class="qd-group">
+            <h2>Productos</h2>
+            <a href="/preator">PREATOR</a>
+            <a href="/punto-de-venta">Punto de Venta y ERP</a>
+            <a href="/diseno-web">Diseño Web y Apps</a>
+            <a href="/static/demos/gestion-escolar.html">Gestión escolar</a>
+          </div>
+          <div class="qd-group">
+            <h2>Quantus Chile</h2>
+            <a href="/blog">Blog y guías</a>
+            <a href="/quienes-somos">Quiénes somos</a>
+            <a href="/como-funciona">Cómo trabaja Quantus</a>
+            <a href="/seguridad-confianza">Seguridad y confianza</a>
+            <a href="mailto:contacto@quantuschile.cl">Contacto</a>
+          </div>
+        </div>
+      </details>
+      <a class="qd-client" href="/punto-de-venta/acceso">
+        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="5" y="9" width="10" height="8" rx="2" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M7.5 9V6a2.5 2.5 0 0 1 5 0v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+        Acceso clientes
+      </a>
+    </div>
+  </nav>
+</header>

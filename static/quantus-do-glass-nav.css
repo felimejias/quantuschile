@@ -1,0 +1,187 @@
+body.quantus-do-redesign {
+  --qd-nav-height: 83px;
+}
+
+.qd-nav-shell {
+  position: sticky;
+  top: 0;
+  z-index: 1000;
+  height: var(--qd-nav-height);
+  margin-bottom: calc(-1 * var(--qd-nav-height));
+  padding-block: 13px;
+  pointer-events: none;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+
+.qd-nav {
+  --glass-line: #a9bacc46;
+  --glass-text: #f4f8ff;
+  --glass-muted: #d2dfec;
+  --glass-cold: #aee4ff;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(10px, 2vw, 27px);
+  width: min(1260px, calc(100% - 64px));
+  min-height: 57px;
+  margin: 0 auto;
+  padding: 5px 8px 5px 15px;
+  border: 1px solid var(--glass-line);
+  border-radius: 17px;
+  background: #151a23;
+  background: linear-gradient(111deg, #252d3ad4 0%, #141a23c9 38%, #1a2330d9 100%);
+  box-shadow: inset 0 1px 0 #e1ebff26, 0 8px 26px #0006;
+  backdrop-filter: blur(18px) saturate(130%);
+  -webkit-backdrop-filter: blur(18px) saturate(130%);
+  pointer-events: auto;
+  color: var(--glass-text);
+}
+
+.qd-nav::before {
+  position: absolute;
+  top: -1px;
+  left: 9%;
+  width: 36%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #c7e7ffba, transparent);
+  content: "";
+  pointer-events: none;
+}
+
+.qd-nav a, .qd-nav summary {
+  color: var(--glass-text);
+  text-decoration: none;
+  text-shadow: 0 1px 2px #0009;
+}
+
+.qd-nav a:focus-visible, .qd-nav summary:focus-visible {
+  outline: 2px solid var(--glass-cold);
+  outline-offset: 2px;
+}
+
+.qd-brand, .qd-primary, .qd-actions {
+  display: flex;
+  align-items: center;
+}
+.qd-brand {
+  justify-self: start;
+  gap: 9px;
+  min-height: 44px;
+  padding-right: 4px;
+  font-size: 19px;
+  font-weight: 730;
+  letter-spacing: -.045em;
+  white-space: nowrap;
+}
+.qd-brand img { display: block; flex: none; object-fit: contain; }
+.qd-brand-country {
+  color: var(--glass-cold);
+  font-size: .83em;
+  font-weight: 690;
+}
+.qd-primary { justify-content: center; gap: 6px; }
+.qd-actions { justify-content: end; gap: 7px; }
+.qd-primary a, .qd-disclosure summary, .qd-client {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 1.2;
+  font-weight: 660;
+  white-space: nowrap;
+}
+.qd-primary .qd-current {
+  border: 1px solid #a6dfff32;
+  background: #b9deff12;
+  color: var(--glass-cold);
+}
+.qd-nav .qd-client {
+  border: 1px solid #bbddff49;
+  background: linear-gradient(150deg, #7e9cb538, #9cc1dc12);
+  box-shadow: inset 0 1px 0 #e0f2ff21;
+}
+.qd-nav .qd-client svg { color: var(--glass-cold); }
+.qd-disclosure summary { list-style: none; cursor: pointer; }
+.qd-disclosure summary::-webkit-details-marker { display: none; }
+.qd-disclosure[open] summary svg { transform: rotate(180deg); }
+.qd-primary a:hover, .qd-disclosure summary:hover, .qd-nav .qd-client:hover {
+  background-color: #d1e7ff24;
+  color: #fff;
+}
+.qd-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  width: min(630px, 100%);
+  max-height: calc(100svh - 95px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 18px;
+  border: 1px solid #adcae64d;
+  border-radius: 16px;
+  background: #18212cf5;
+  box-shadow: inset 0 1px 0 #acc8de21, 0 18px 52px #0009;
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+.qd-disclosure:not([open]) .qd-panel { display: none; }
+.qd-group { min-width: 0; }
+.qd-group h2 {
+  margin: 4px 0 7px;
+  padding-inline: 7px;
+  color: var(--glass-cold);
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 690;
+  letter-spacing: .025em;
+}
+.qd-group a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  font-size: 13px;
+  line-height: 1.35;
+  font-weight: 650;
+}
+.qd-group a:hover { background: #cadfff20; }
+.qd-mobile { display: none; }
+
+body.quantus-do-redesign .do-studio .hero {
+  min-height: max(710px, 100svh);
+}
+body.quantus-do-redesign .do-studio .hero-top {
+  top: calc(var(--qd-nav-height) + 25px);
+}
+body.quantus-do-redesign #planes, body.quantus-do-redesign #publicacion {
+  scroll-margin-top: calc(var(--qd-nav-height) + 8px);
+}
+
+@media (max-width: 830px) {
+  .qd-nav { width: calc(100% - 32px); gap: 8px; grid-template-columns: minmax(0, 1fr) auto auto; }
+  .qd-primary a, .qd-disclosure summary, .qd-client { padding-inline: 9px; font-size: 13px; }
+  .qd-brand-country { display: none; }
+}
+
+@media (max-width: 640px) {
+  body.quantus-do-redesign { --qd-nav-height: 71px; }
+  .qd-nav-shell { padding-block: 10px; }
+  .qd-nav { width: calc(100% - 24px); min-height: 51px; padding-block: 3px; padding-left: 9px; border-radius: 14px; gap: 4px; }
+  .qd-brand { font-size: 17px; gap: 6px; }
+  .qd-brand img { width: 26px; height: 26px; }
+  .qd-primary .qd-current, .qd-primary .qd-search, .qd-nav .qd-client { display: none; }
+  .qd-primary .qd-plans { padding-inline: 6px; }
+  .qd-mobile { display: block; }
+  .qd-panel { width: 100%; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; padding: 13px; }
+  body.quantus-do-redesign .do-studio .hero { min-height: max(640px, 100svh); }
+  body.quantus-do-redesign .do-studio .hero-top { top: calc(var(--qd-nav-height) + 15px); }
+}
