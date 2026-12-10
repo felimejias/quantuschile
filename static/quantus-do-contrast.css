@@ -1,0 +1,99 @@
+/* Local palette for the light and dark surfaces of the Diario Oficial landing. */
+body.quantus-do-redesign {
+  --do-contrast-ink: #14221e;
+  --do-contrast-muted: #425466;
+  --do-contrast-blue: #075985;
+  --do-contrast-blue-hover: #0c4a6e;
+  --do-contrast-red: #991b1b;
+  --do-contrast-light: #f8fafc;
+  --do-step-done: #79e6b7;
+}
+
+body.quantus-do-redesign .do-studio #proof-title {
+  color: var(--do-contrast-ink);
+}
+
+body.quantus-do-redesign .do-studio .proof .eyebrow {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #40534b;
+}
+
+body.quantus-do-redesign .do-studio .record input {
+  border-color: #657d72;
+}
+
+body.quantus-do-redesign #demo-ia .before .compare-tag,
+body.quantus-do-redesign #planes .plan-card-clean s {
+  color: var(--do-contrast-red) !important;
+}
+
+body.quantus-do-redesign #demo-ia .after .compare-tag,
+body.quantus-do-redesign #planes .plan-card-clean.featured > div:first-child {
+  background: var(--do-contrast-blue) !important;
+  color: #fff !important;
+}
+
+body.quantus-do-redesign #como-funciona .step-num,
+body.quantus-do-redesign #planes .plan-card-clean > div > div {
+  color: var(--do-contrast-blue) !important;
+}
+
+body.quantus-do-redesign #planes .mp-pay-button,
+body.quantus-do-redesign .final-cta-section .mp-pay-button,
+body.quantus-do-redesign #modal-pre-pago .btn-submit-pre {
+  background: var(--do-contrast-blue) !important;
+  border-color: var(--do-contrast-blue) !important;
+  color: #fff !important;
+}
+
+body.quantus-do-redesign #planes .mp-pay-button:not(:disabled):hover,
+body.quantus-do-redesign .final-cta-section .mp-pay-button:hover,
+body.quantus-do-redesign #modal-pre-pago .btn-submit-pre:not(:disabled):hover {
+  background: var(--do-contrast-blue-hover) !important;
+  border-color: var(--do-contrast-blue-hover) !important;
+}
+
+body.quantus-do-redesign #faq .faq-grid > div:not(.faq-item) > span {
+  color: var(--do-contrast-muted) !important;
+}
+
+body.quantus-do-redesign #faq a {
+  color: var(--do-contrast-blue) !important;
+}
+
+body.quantus-do-redesign .final-cta-section {
+  background: #111e2c;
+}
+
+body.quantus-do-redesign .final-cta-section > p {
+  color: #cbd5e1 !important;
+}
+
+body.quantus-do-redesign .quantus-legal-footer {
+  background: #0d151e;
+  color: #cbd5e1 !important;
+}
+
+body.quantus-do-redesign .quantus-legal-footer strong {
+  color: var(--do-contrast-light) !important;
+}
+
+body.quantus-do-redesign .quantus-legal-footer a {
+  color: #aee4ff !important;
+}
+
+body.quantus-do-redesign .modal-overlay .form-control {
+  border-color: #7892a6 !important;
+}
+
+body.quantus-do-redesign .modal-overlay .form-control::placeholder {
+  color: #aebfcd;
+  opacity: 1;
+}
+
+body.quantus-do-redesign .modal-overlay .form-control:focus-visible {
+  outline: 2px solid #aee4ff;
+  outline-offset: 2px;
+}

@@ -756,6 +756,7 @@
   {% if use_do_studio %}
   <link rel="stylesheet" href="{{ url_for('static', filename='quantus-do-studio.css') }}?v=20261210c">
   <link rel="stylesheet" href="{{ url_for('static', filename='quantus-do-glass-nav.css') }}?v=20261210">
+  <link rel="stylesheet" href="{{ url_for('static', filename='quantus-do-contrast.css') }}?v=20261210">
   <script src="{{ url_for('static', filename='quantus-do-glass-nav.js') }}?v=20261210" defer></script>
   <link rel="preload" as="image" href="{{ url_for('static', filename='quantus-do-radar-b0459fee5e2b.webp') }}">
   {% endif %}
@@ -1225,7 +1226,7 @@
 
       <!-- Stepper Visual -->
       <div style="display:flex; align-items:center; justify-content:center; gap:8px; margin-bottom:16px;">
-        <span id="step-badge-1" style="background:#0284c7; color:#fff; padding:4px 12px; border-radius:999px; font-size:11px; font-weight:800; letter-spacing:0.04em;">1. DATOS</span>
+        <span id="step-badge-1" style="background:var(--do-contrast-blue, #0284c7); color:#fff; padding:4px 12px; border-radius:999px; font-size:11px; font-weight:800; letter-spacing:0.04em;">1. DATOS</span>
         <span style="color:#64748b; font-size:12px;">───</span>
         <span id="step-badge-2" style="background:rgba(255,255,255,0.08); color:#94a3b8; padding:4px 12px; border-radius:999px; font-size:11px; font-weight:800; letter-spacing:0.04em;">2. MEDIO DE PAGO</span>
       </div>
@@ -1504,11 +1505,11 @@
       var badge2 = document.getElementById("step-badge-2");
       if (badge1) {
         badge1.style.background = "rgba(16,185,129,0.2)";
-        badge1.style.color = "#10b981";
+        badge1.style.color = "var(--do-step-done, #10b981)";
         badge1.innerHTML = "✓ 1. DATOS";
       }
       if (badge2) {
-        badge2.style.background = "#0284c7";
+        badge2.style.background = "var(--do-contrast-blue, #0284c7)";
         badge2.style.color = "#ffffff";
       }
     }
@@ -1521,7 +1522,7 @@
       var badge1 = document.getElementById("step-badge-1");
       var badge2 = document.getElementById("step-badge-2");
       if (badge1) {
-        badge1.style.background = "#0284c7";
+        badge1.style.background = "var(--do-contrast-blue, #0284c7)";
         badge1.style.color = "#ffffff";
         badge1.innerHTML = "1. DATOS";
       }
