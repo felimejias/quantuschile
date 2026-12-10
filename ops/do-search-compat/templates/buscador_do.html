@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Buscador Diario Oficial de Chile | Quantus Chile SpA</title>
+  <meta name="description" content="Consulta pública y gratuita en las publicaciones del Diario Oficial de Chile. Cruza por RUT o Razón Social y activa vigilancia legal preventiva 24/7.">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://www.quantuschile.cl/do/buscador">
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='quantus-logo-clean.png') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <style>
+    :root {
+      --bg-white: #ffffff;
+      --bg-slate: #f8fafc;
+      --card-border: #e2e8f0;
+      --cyan-bright: #0284c7;
+      --text-main: #0f172a;
+      --text-muted: #64748b;
+    }
+    body {
+      background: #f8fafc;
+      color: #0f172a;
+      margin: 0;
+      font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .search-hero {
+      background: linear-gradient(180deg, #ffffff 0%, #f0f9ff 100%);
+      border-bottom: 1px solid #e2e8f0;
+      padding: 50px 20px 40px;
+      text-align: center;
+    }
+    .search-hero-inner {
+      max-width: 820px;
+      margin: 0 auto;
+    }
+    .search-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(2, 132, 199, 0.1);
+      color: #0284c7;
+      font-size: 12px;
+      font-weight: 800;
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .search-title {
+      font-size: 34px;
+      font-weight: 900;
+      color: #0f172a;
+      line-height: 1.25;
+      margin: 0 0 12px;
+    }
+    .search-title span {
+      color: #0284c7;
+    }
+    .search-subtitle {
+      font-size: 15px;
+      color: #64748b;
+      margin: 0 auto 28px;
+      line-height: 1.5;
+      max-width: 650px;
+    }
+    .search-form-card {
+      background: #ffffff;
+      border: 1.5px solid #cbd5e1;
+      border-radius: 16px;
+      padding: 12px;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      max-width: 680px;
+      margin: 0 auto;
+    }
+    .search-input {
+      flex: 1;
+      border: none;
+      outline: none;
+      font-size: 16px;
+      padding: 12px 16px;
+      color: #0f172a;
+      font-family: inherit;
+      background: transparent;
+    }
+    .search-btn {
+      background: #0284c7;
+      color: #ffffff;
+      border: none;
+      border-radius: 10px;
+      padding: 14px 26px;
+      font-weight: 700;
+      font-size: 15px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: background 0.2s;
+      white-space: nowrap;
+    }
+    .search-btn:hover {
+      background: #0369a1;
+    }
+    .results-container {
+      max-width: 960px;
+      margin: 40px auto;
+      padding: 0 20px;
+    }
+    .result-item {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 20px 24px;
+      margin-bottom: 16px;
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.03);
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    .result-item:hover {
+      border-color: #0284c7;
+      box-shadow: 0 8px 24px rgba(2, 132, 199, 0.1);
+    }
+    .result-meta {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .result-tag {
+      background: #e0f2fe;
+      color: #0284c7;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+    .result-date {
+      font-size: 12.5px;
+      color: #64748b;
+      font-weight: 600;
+    }
+    .result-title {
+      font-size: 16px;
+      font-weight: 800;
+      color: #0f172a;
+      margin: 0 0 10px;
+      line-height: 1.4;
+    }
+    .result-snippet {
+      font-size: 13.5px;
+      color: #334155;
+      line-height: 1.6;
+      background: #f8fafc;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border-left: 3px solid #0284c7;
+    }
+    .result-snippet .hl {
+      background: #fef08a;
+      color: #854d0e;
+      font-weight: 700;
+      padding: 1px 4px;
+      border-radius: 3px;
+    }
+    .result-actions {
+      margin-top: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .btn-pdf {
+      font-size: 12.5px;
+      color: #0284c7;
+      text-decoration: none;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .no-results-card {
+      background: #ffffff;
+      border: 1.5px solid #bbf7d0;
+      border-radius: 16px;
+      padding: 32px 24px;
+      text-align: center;
+      max-width: 640px;
+      margin: 20px auto;
+      box-shadow: 0 10px 25px rgba(16, 185, 129, 0.08);
+    }
+    .radar-promo-box {
+      background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%);
+      color: #ffffff;
+      border-radius: 16px;
+      padding: 30px;
+      margin: 40px auto;
+      max-width: 920px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      flex-wrap: wrap;
+      box-shadow: 0 16px 36px rgba(2, 132, 199, 0.25);
+    }
+  </style>
+</head>
+<body>
+  {% include "partials/nav_header.html" %}
+
+  <main>
+    <section class="search-hero">
+      <div class="search-hero-inner">
+        <div class="search-badge">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          Consulta Pública & Gratuita
+        </div>
+        <h1 class="search-title">Buscador Oficial del <span>Diario Oficial</span></h1>
+        <p class="search-subtitle">
+          Audita publicaciones judiciales, citaciones, edictos, decretos y marcas registradas en el Diario Oficial de la República de Chile.
+        </p>
+
+        <form action="/do/buscador" method="GET" class="search-form-card">
+          <input type="text" name="q" value="{{ query or '' }}" class="search-input" placeholder="Ej: 76.123.456-K, Mi Empresa SpA o Juan Pérez" required autofocus>
+          <button type="submit" class="search-btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            Buscar Ahora
+          </button>
+        </form>
+        <div style="font-size:12px; color:#64748b; margin-top:10px;">
+          * Búsqueda sobre ediciones oficiales publicadas en el Estado de Chile.
+        </div>
+      </div>
+    </section>
+
+    <div class="results-container">
+      {% if error %}
+        <div style="background:#fee2e2; border:1px solid #ef4444; color:#991b1b; padding:16px; border-radius:12px; margin-bottom:20px;">
+          {{ error }}
+        </div>
+      {% endif %}
+
+      {% if has_searched %}
+        {% if results %}
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px;">
+            <h2 style="font-size:20px; font-weight:800; color:#0f172a; margin:0;">
+              Publicaciones detectadas para: <span style="color:#0284c7;">"{{ query }}"</span>
+            </h2>
+            <span style="font-size:13px; font-weight:700; color:#64748b; background:#e2e8f0; padding:4px 10px; border-radius:999px;">
+              {{ results|length }} resultados
+            </span>
+          </div>
+
+          {% for r in results %}
+            <article class="result-item">
+              <div class="result-meta">
+                <span class="result-tag">CVE: {{ r.cve }}</span>
+                <span class="result-tag" style="background:#f1f5f9; color:#475569;">Edición {{ r.edicion }}</span>
+                <span class="result-date">Publicado: {{ r.fecha }}</span>
+                {% if r.seccion %}
+                  <span class="result-tag" style="background:#fef3c7; color:#92400e;">{{ r.seccion }}</span>
+                {% endif %}
+              </div>
+              <h3 class="result-title">{{ r.titulo }}</h3>
+              <div class="result-snippet">
+                {{ r.snippet|safe }}
+              </div>
+              <div class="result-actions">
+                {% if r.url %}
+                  <a href="{{ r.url }}" target="_blank" rel="noopener noreferrer" class="btn-pdf">
+                    📄 Ver Documento Oficial en Diario Oficial →
+                  </a>
+                {% endif %}
+                <a href="/do#planes" style="font-size:12.5px; font-weight:700; color:#0284c7; text-decoration:underline;">
+                  Activar alerta automática para este RUT
+                </a>
+              </div>
+            </article>
+          {% endfor %}
+
+        {% else %}
+          <div class="no-results-card">
+            <div style="font-size:42px; margin-bottom:10px;">✅</div>
+            <h3 style="font-size:22px; font-weight:800; color:#065f46; margin:0 0 10px;">
+              No registras notificaciones publicadas
+            </h3>
+            <p style="font-size:14px; color:#1e293b; line-height:1.5; margin:0 0 20px;">
+              No se encontraron avisos recientes en el Diario Oficial para el término <strong>"{{ query }}"</strong>. ¡Excelente noticia!
+            </p>
+            <p style="font-size:13px; color:#64748b; margin:0 0 24px;">
+              Recuerda que una notificación judicial por aviso se entiende legalmente practicada a los 3 días de publicada. No dejes que una publicación futura te tome por sorpresa.
+            </p>
+            <a href="/do#planes" class="search-btn" style="text-decoration:none; display:inline-block;">
+              Activar Vigilancia Continua 24/7 por $2.990/mes →
+            </a>
+          </div>
+        {% endif %}
+      {% endif %}
+
+      <!-- Caja de Promoción Radar Automático -->
+      <div class="radar-promo-box">
+        <div style="flex:1; min-width:280px;">
+          <h3 style="font-size:22px; font-weight:900; margin:0 0 8px;">¿Quieres que Quantus vigile por ti todos los días?</h3>
+          <p style="font-size:14px; opacity:0.95; line-height:1.5; margin:0;">
+            El Diario Oficial se publica de Lunes a Sábado. Nuestro motor monitorea automáticamente tu RUT cada mañana y te envía una alerta al correo con la explicación del PDF si apareces.
+          </p>
+        </div>
+        <div>
+          <a href="/do#planes" style="display:inline-block; background:#ffffff; color:#0284c7; padding:14px 24px; border-radius:10px; font-weight:800; font-size:14px; text-decoration:none; box-shadow:0 4px 14px rgba(0,0,0,0.15); white-space:nowrap;">
+            Ver Planes desde $2.990/mes →
+          </a>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  {% include "partials/legal_footer.html" %}
+</body>
+</html>
