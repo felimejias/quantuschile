@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Buscador Diario Oficial de Chile | Quantus Chile SpA</title>
+  <title>Buscador del Diario Oficial de Chile | Quantus Chile SpA</title>
   <meta name="description" content="Consulta pública y gratuita en las publicaciones del Diario Oficial de Chile. Cruza por RUT o Razón Social y activa vigilancia legal preventiva 24/7.">
   <meta name="robots" content="index, follow">
   <link rel="canonical" href="https://www.quantuschile.cl/do/buscador">
@@ -208,6 +208,10 @@
       flex-wrap: wrap;
       box-shadow: 0 16px 36px rgba(2, 132, 199, 0.25);
     }
+  .coverage-warning {
+      background:#fffbeb; border:1px solid #f4d391; color:#713f12;
+      padding:14px 16px; border-radius:12px; margin-bottom:18px;
+    }
   </style>
 </head>
 <body>
@@ -220,39 +224,52 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
           Consulta Pública & Gratuita
         </div>
-        <h1 class="search-title">Buscador Oficial del <span>Diario Oficial</span></h1>
+        <h1 class="search-title">Buscador del <span>Diario Oficial</span></h1>
         <p class="search-subtitle">
-          Audita publicaciones judiciales, citaciones, edictos, decretos y marcas registradas en el Diario Oficial de la República de Chile.
+          Busca publicaciones por RUT, nombre, razón social o CVE.
         </p>
 
-        <form action="/do/buscador" method="GET" class="search-form-card">
-          <input type="text" name="q" value="{{ query or '' }}" class="search-input" placeholder="Ej: 76.123.456-K, Mi Empresa SpA o Juan Pérez" required autofocus>
+        <form action="/do/buscador" method="POST" class="search-form-card">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <input type="text" name="q" id="do-search-query" aria-label="RUT, nombre, razón social o CVE" maxlength="180" value="{{ query or '' }}" class="search-input" placeholder="Ej: 76.123.456-K, Mi Empresa SpA o Juan Pérez" required>
           <button type="submit" class="search-btn">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             Buscar Ahora
           </button>
         </form>
         <div style="font-size:12px; color:#64748b; margin-top:10px;">
-          * Búsqueda sobre ediciones oficiales publicadas en el Estado de Chile.
+          {% if coverage %}
+            Archivo consultable del <time datetime="{{ coverage.from }}">{{ coverage.from[8:10] }}/{{ coverage.from[5:7] }}/{{ coverage.from[:4] }}</time>
+            al <time datetime="{{ coverage.through }}">{{ coverage.through[8:10] }}/{{ coverage.through[5:7] }}/{{ coverage.through[:4] }}</time>.
+          {% endif %}
         </div>
       </div>
     </section>
 
     <div class="results-container">
+      {% if coverage and coverage.state != 'current' %}
+        <div role="status" class="coverage-warning">
+          {% if coverage.state == 'behind' %}
+            Hay publicaciones pendientes de incorporar. Los resultados pueden estar incompletos.
+          {% else %}
+            La última edición aún no se ha podido verificar. Puedes consultar el archivo disponible.
+          {% endif %}
+        </div>
+      {% endif %}
       {% if error %}
         <div style="background:#fee2e2; border:1px solid #ef4444; color:#991b1b; padding:16px; border-radius:12px; margin-bottom:20px;">
           {{ error }}
         </div>
       {% endif %}
 
-      {% if has_searched %}
+      {% if has_searched and not error %}
         {% if results %}
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px;">
             <h2 style="font-size:20px; font-weight:800; color:#0f172a; margin:0;">
               Publicaciones detectadas para: <span style="color:#0284c7;">"{{ query }}"</span>
             </h2>
             <span style="font-size:13px; font-weight:700; color:#64748b; background:#e2e8f0; padding:4px 10px; border-radius:999px;">
-              {{ results|length }} resultados
+              {{ results|length }} {{ "resultado" if results|length == 1 else "resultados" }}{% if limited %} mostrados{% endif %}
             </span>
           </div>
 
@@ -273,31 +290,24 @@
               <div class="result-actions">
                 {% if r.url %}
                   <a href="{{ r.url }}" target="_blank" rel="noopener noreferrer" class="btn-pdf">
-                    📄 Ver Documento Oficial en Diario Oficial →
+                    Abrir PDF en el Diario Oficial →
                   </a>
                 {% endif %}
-                <a href="/do#planes" style="font-size:12.5px; font-weight:700; color:#0284c7; text-decoration:underline;">
-                  Activar alerta automática para este RUT
-                </a>
+
               </div>
             </article>
           {% endfor %}
 
         {% else %}
           <div class="no-results-card">
-            <div style="font-size:42px; margin-bottom:10px;">✅</div>
-            <h3 style="font-size:22px; font-weight:800; color:#065f46; margin:0 0 10px;">
-              No registras notificaciones publicadas
-            </h3>
-            <p style="font-size:14px; color:#1e293b; line-height:1.5; margin:0 0 20px;">
-              No se encontraron avisos recientes en el Diario Oficial para el término <strong>"{{ query }}"</strong>. ¡Excelente noticia!
+            <h2 style="font-size:22px; margin:0 0 10px;">
+              {% if limited %}Búsqueda incompleta{% else %}Sin coincidencias en el archivo consultado{% endif %}
+            </h2>
+            <p style="font-size:14px; color:#1e293b; margin:0;">
+              {% if limited %}Hay más coincidencias parciales de las que se pueden revisar en una consulta.{% else %}
+                Prueba con el nombre completo, el RUT con dígito verificador o el CVE.
+              {% endif %}
             </p>
-            <p style="font-size:13px; color:#64748b; margin:0 0 24px;">
-              Recuerda que una notificación judicial por aviso se entiende legalmente practicada a los 3 días de publicada. No dejes que una publicación futura te tome por sorpresa.
-            </p>
-            <a href="/do#planes" class="search-btn" style="text-decoration:none; display:inline-block;">
-              Activar Vigilancia Continua 24/7 por $2.990/mes →
-            </a>
           </div>
         {% endif %}
       {% endif %}
@@ -307,12 +317,12 @@
         <div style="flex:1; min-width:280px;">
           <h3 style="font-size:22px; font-weight:900; margin:0 0 8px;">¿Quieres que Quantus vigile por ti todos los días?</h3>
           <p style="font-size:14px; opacity:0.95; line-height:1.5; margin:0;">
-            El Diario Oficial se publica de Lunes a Sábado. Nuestro motor monitorea automáticamente tu RUT cada mañana y te envía una alerta al correo con la explicación del PDF si apareces.
+            Recibe un aviso por correo cuando tu RUT aparezca en una publicación que monitoreamos.
           </p>
         </div>
         <div>
-          <a href="/do#planes" style="display:inline-block; background:#ffffff; color:#0284c7; padding:14px 24px; border-radius:10px; font-weight:800; font-size:14px; text-decoration:none; box-shadow:0 4px 14px rgba(0,0,0,0.15); white-space:nowrap;">
-            Ver Planes desde $2.990/mes →
+          <a href="/do#planes" data-radar-watch{% if watch_rut %} data-rut="{{ watch_rut }}"{% endif %} style="display:inline-block; background:#ffffff; color:#0284c7; padding:14px 24px; border-radius:10px; font-weight:800; font-size:14px; text-decoration:none; box-shadow:0 4px 14px rgba(0,0,0,0.15); white-space:nowrap;">
+            {% if watch_rut %}Vigilar este RUT{% else %}Ver planes del Radar{% endif %} →
           </a>
         </div>
       </div>
@@ -320,5 +330,6 @@
   </main>
 
   {% include "partials/legal_footer.html" %}
+  <script src="{{ url_for('static', filename='do-search-radar.js') }}?v=2" defer></script>
 </body>
 </html>
